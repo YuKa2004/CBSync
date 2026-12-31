@@ -1,0 +1,17 @@
+# Proprietary / local RE artifacts (NEVER commit)
+*.apk
+*.log
+*.pcap
+*.pcapng
+bugreport*.zip
+roadsync-src/
+ref-scooterlink/
+
+# Android build & local secrets
+.gradle/
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+.env
