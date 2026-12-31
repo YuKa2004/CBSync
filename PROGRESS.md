@@ -59,3 +59,41 @@ Exact tasks:
 ### Workspace state
 - Files added: `protocol_spec.md`, `ARCHITECTURE.md`, `PROGRESS.md` (committed as Session 1 docs).
 - No app code written yet; no pushes.
+
+---
+
+## Session 2 — Minimal BLE + handshake + raw button logger app (BUILT, pending live-bike verification)
+
+### Environment setup
+- Downloaded Android command-line tools to `~/Android/Sdk/cmdline-tools/latest` (no sudo).
+- Accepted SDK licenses and installed `platform-tools`, `platforms;android-35`, `build-tools;35.0.0` (AGP also auto-installed `build-tools;34.0.0`).
+- `local.properties` written with `sdk.dir=/home/yuka/Android/Sdk` (gitignored).
+- Build uses JDK 17 (`/usr/lib/jvm/java-17-openjdk`) because the system default is JDK 27; `org.gradle.java.home` is set locally in `~/.gradle/gradle.properties` (not committed) so the repo stays portable.
+
+### Built (Session 2 scope only)
+- **Project scaffolding**: Kotlin + Jetpack Compose (Material 3), Gradle wrapper (8.9), AGP 8.7.3, Kotlin 2.0.21, `applicationId`/namespace `com.cbsync.app`, `minSdk 31`, `targetSdk 35`, `compileSdk 35`.
+- **Manifest/permissions**: runtime `BLUETOOTH_SCAN` + `BLUETOOTH_CONNECT`, `ACCESS_FINE_LOCATION` scan fallback, legacy Bluetooth permissions (maxSdk 30), `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `POST_NOTIFICATIONS`; `RECORD_AUDIO`/`READ_CONTACTS` declared only for later sessions. No notification-listener service, media/TTS, blocklist, or voice code.
+- **`data/SecureStore.kt`**: Encrypted DataStore using an Android Keystore AES-256-GCM master key; stores encrypted bike AES-128 key and last device address. Bike key is never logged; only ciphertext is on disk.
+- **`ble/FrameCodec.kt`**: Stack A UUIDs (Security/Data comm/Assignment/Vehicle Info + full Vehicle Info char UUIDs, standard DIS, Battery 2A19, CCCD) and scan UUID list; button enum `0x01..0x0A` (`PREVIOUS`..`MODE_HU`); receipt parser; assignment result parser; status labels; builders for function, volume, colour-slot, end-assignment (`03`), and phone-mode (`0A || requestId LE`) writes. No DFU/firmware UUIDs or commands.
+- **`ble/HondaCrypto.kt`**: RSA-1024 (e=65537) key generation, `02 || unsigned modulus` builder, raw RSA response decrypt/split (`padding[0..110)`, key `[110..126)`, CRC `[126..128)`), reflected CRC-16/ARC (`0xA001`, LE), `03 || CRC16_LE(03)` AES-128-ECB-PKCS7 validation write (`01 00 || ct`), validation response decrypt/status `01` + LE counter parse.
+- **`ble/BleManager.kt`**: service-UUID-filtered BLE scan (12s), GATT connect/discover, MTU 512 request, serialized GATT operation queue with timeouts, Stack A setup order (security status/read RSA pair or stored-key validation, Data/Assignment/Button/Battery subscriptions, function assignment writes + end `03`, Vehicle Info/DIS reads, phone-mode request), notification decoding/logging, 15s keep-alive (`Security.Status` read), exponential-backoff reconnect, manual disconnect, Forget Bike (clears key/address; no hidden `removeBond` API), raw hex logs with crypto key material redacted.
+- **`input/ButtonRouter.kt`**: gesture detection over raw `0x01..0x0A` notifications using the baseline's auto-repeat behavior: single burst -> `SHORT_PRESS`, two merged presses -> `DOUBLE_TAP`, auto-repeat/held duration -> `LONG_PRESS` (emitted once).
+- **`service/RideService.kt`**: foreground service (`connectedDevice`) hosting `BleManager` + `ButtonRouter`, notification channel/status updates; started only after BLE permissions are granted (Android 14 connectedDevice FGS prerequisite), bindable before that.
+- **`ui/DebugScreen.kt` + `MainActivity.kt`**: Compose debug screen with Scan/Stop Scan, Connect, Forget Bike buttons (permission flow with pending action), live BLE state, permissions status, scan-result selector, vehicle/device info card, battery/phone-mode status, scrolling raw hex + decoded button/receipt log, Copy Log and Clear buttons. `RideService` is bound via `LocalBinder`.
+
+### Verified
+- `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (with JDK 17 via local `~/.gradle/gradle.properties`).
+- APK produced: `app/build/outputs/apk/debug/app-debug.apk` (~25 MB).
+- No APK/log/`roadsync-src/`/`ref-scooterlink/`/keys staged or committed.
+
+### Not yet verified / known notes
+- No live CB350 H'ness or Android device available in this environment: scan/connect/handshake/assignment/button logging are implemented against Session 1 spec but **not hardware-tested**.
+- Stack A assignment write builder is implemented from baseline layout (`01 id function 02`, volume/colour/end) — exact bike acceptance pending live test.
+- Phone-mode request is sent automatically once ~300 ms after `Ready` (baseline-documented flow); confirm on bike and capture `btsnoop_hci.log` for idle/keep-alive timing, LCD cluster packets, and assignment byte-exactness.
+- ButtonRouter long/double detection assumes raw notification bursts/auto-repeat; verify real repeat cadence and adjust `longPressMs`/`repeatGapMaxMs` if needed.
+- Session 2 explicitly excludes TTS, MediaBridge, NotificationListener, Blocklist, Voice AI, and DFU.
+
+### Next: Session 3
+- Per `ARCHITECTURE.md`: flesh out `RideService` state machine/event bus, full ButtonRouter focus stack, `MediaBridge`/`MediaAppSelector`, `TtsEngine` with ducking, and verified display-indicator updates.
+- If a live bike is available, first capture `btsnoop_hci.log` and verify Session 2 end-to-end (pairing, validation, assignments, buttons decoded, vehicle info) before adding media/TTS.
+- Wait for user confirmation of Session 2 build/behavior before staging/committing; do not push automatically.
