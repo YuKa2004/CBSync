@@ -109,23 +109,17 @@ object FrameCodec {
         else -> "unknown"
     }
 
-    /** Data.ControlPoint receipt: [command, reqId lo, reqId hi, status, optional errorPos]. */
+    /**
+     * Data.ControlPoint receipt (npd): [command, requestId (1 byte), status, optional errorPos].
+     * Stack A accepts only 3- or 4-byte receipts; requestId is a single byte.
+     */
     fun parseReceipt(bytes: ByteArray): Receipt? {
-        if (bytes.size < 3) return null
-        if (bytes.size >= 4) {
-            return Receipt(
-                command = u8(bytes[0]),
-                requestId = u8(bytes[1]) or (u8(bytes[2]) shl 8),
-                status = u8(bytes[3]),
-                errorPosition = if (bytes.size >= 5) u8(bytes[4]) else null,
-            )
-        }
-        // Tolerate compact 3-byte receipts seen in some paths.
+        if (bytes.size !in 3..4) return null
         return Receipt(
             command = u8(bytes[0]),
             requestId = u8(bytes[1]),
             status = u8(bytes[2]),
-            errorPosition = null,
+            errorPosition = if (bytes.size == 4) u8(bytes[3]) else null,
         )
     }
 
@@ -178,11 +172,10 @@ object FrameCodec {
 
     fun buildEndAssignment(): ByteArray = byteArrayOf(0x03)
 
-    /** Data.ControlPoint phone-screen request: 0A || requestId (little-endian). */
+    /** Data.ControlPoint phone-screen request (e39.i): 0A || requestId (1 byte). */
     fun buildPhoneModeRequest(requestId: Int): ByteArray = byteArrayOf(
         0x0A,
         (requestId and 0xFF).toByte(),
-        ((requestId ushr 8) and 0xFF).toByte(),
     )
 
     fun hex(bytes: ByteArray): String = bytes.joinToString(" ") { "%02X".format(it) }

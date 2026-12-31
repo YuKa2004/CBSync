@@ -59,6 +59,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!bound) {
+            val intent = Intent(this, RideService::class.java)
+            bound = bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        }
         setContent {
             MaterialTheme {
                 var tab by rememberSaveable { mutableStateOf(0) }
@@ -127,10 +131,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!bound) {
-            val intent = Intent(this, RideService::class.java)
-            bound = bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        }
         // Start the foreground service only after BLE runtime permissions exist (Android 14
         // connectedDevice FGS prerequisite). Binding alone keeps the UI connected beforehand.
         if (hasBlePermissions()) {
@@ -138,11 +138,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStop() {
+    override fun onDestroy() {
         if (bound) {
             unbindService(connection)
             bound = false
         }
-        super.onStop()
+        super.onDestroy()
     }
 }

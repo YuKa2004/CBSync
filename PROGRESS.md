@@ -212,3 +212,36 @@ The planned Groq/Whisper/LLM Voice AI module was intentionally replaced with a l
 - Assistant availability depends on the phone having a default assistant configured (Gemini / Google Assistant etc.); if neither intent resolves, CBSync logs the failure and does nothing else.
 - Overlay permission is special access (`ACTION_MANAGE_OVERLAY_PERMISSION`), granted/revoked by the user in system settings; the Settings button labels it "Allow background assistant launch".
 - No live-bike verification has been possible in this environment; BLE/handshake/button/display verification remains pending hardware testing.
+
+---
+
+## Session 6 — Live CB350 H'ness MODE_SAB debugging + BLE/logging hardening (LIVE-VERIFIED on hardware)
+
+### Root cause found in decompiled Stack A code
+- `e39.i()` builds the Data.ControlPoint phone-screen request as **2 bytes**: `0A || requestId` where `requestId` is a single byte (`lsj.k` incremented and masked with `0xFF`). The app was sending 3 bytes `0A || reqLo || reqHi` (first write `0A 00 01`).
+- `npd` parses receipts as 3 or 4 bytes: `[command, requestId (1 byte), status, optional errorPos]`; it rejects anything outside 3–4 bytes. `nse.f()` maps status `11` = Invalid Command and status `12` = Invalid Parameters with `errorPos`.
+- Therefore the live receipt `0A 00 0C 01` was command `0A`, requestId `00`, status `0x0C` (12 = Invalid Parameters), errorPos `01` — the extra third request byte was rejected at position 1. The app had mis-parsed it as requestId `0x0C00`, status `1` (OK), masking the failure.
+
+### Assignment / capability findings
+- `gse.java` always registers **VOLUME_UP (0x05)** and **VOLUME_DOWN (0x06)** assignment writes in both capability branches (`{01, id_lo, id_hi, 05|06, 01, 07, 80|81, 00}`), before the function assignments. The app had omitted them; now added (IDs follow volume then functions, ending with `03`).
+- The `gse` branch only checks vehicle type (`qre`) and series model (`mre`, excluded list includes `03F5`/`0365` etc. for `F5 03` live series code); it does **not** use `switchType` (`ore`) or `displayCapability` (`kre`). No extra init is required for `switchType=00` / `displayCapability=01`; for CB350 `z=false`, official also skips colour slots.
+
+### Built / changed
+- **`ble/FrameCodec.kt`**: `buildPhoneModeRequest()` now sends exact 2-byte `0A || requestId`; `parseReceipt()` now uses 1-byte requestId and 3–4 byte layout `[command, requestId, status, errorPos?]`.
+- **`ble/BleManager.kt`**:
+  - Phone request ID is now an 8-bit rolling counter (`0..255`).
+  - Added VOLUME_UP/VOLUME_DOWN assignment writes before function assignments.
+  - Added connect guard (`connectLock`/`connectInProgress`) rejecting overlapping `connect()`/reconnect attempts while a connection is transitioning; allows intentional reconnect from Ready.
+  - Added uniform `RX RAW <short-uuid> <hex>` log line for every incoming notification on every subscribed characteristic.
+  - Updates `PhoneMode` from `MODE_SAB`/`MODE_HU` button notifications.
+- **`MainActivity.kt`**: binds `RideService` in `onCreate` and unbinds in `onDestroy` (instead of unbinding in `onStop`), preventing service recreation and repeated `[TTS]`/`[MEDIA]` init logs when resuming without an FGS-started service.
+
+### Verified
+- `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (JDK 17); APK at `app/build/outputs/apk/debug/app-debug.apk`.
+- **Live hardware (CB350 H'ness)**:
+  - Stack A pairing (RSA-1024 key exchange + AES-128 key validation) completes successfully, and subsequent reconnects reuse the stored key.
+  - `MODE_SAB` activation works after the corrected 2-byte `0A || requestId` phone-mode request.
+  - All 4 physical CB350 H'ness handlebar keys are live-verified end-to-end: **PREVIOUS**, **NEXT**, **BACK**, and **SELECT**.
+
+### Next
+- Remaining live verification: LCD/display frames, volume up/down button forwarding, and other physical controls not on this CB350 handlebar cluster.

@@ -85,7 +85,9 @@ class BleManager(
     private var manualDisconnect = false
     private var reconnectAttempt = 0
     private var lastDeviceAddress: String? = null
-    private var phoneRequestId = 0x0100
+    private var phoneRequestId = 0
+    private val connectLock = Any()
+    private var connectInProgress = false
 
     @Volatile
     private var servicesDeferred: CompletableDeferred<Boolean>? = null
@@ -206,11 +208,27 @@ class BleManager(
     }
 
     fun connect(address: String, name: String? = null) {
+        synchronized(connectLock) {
+            val state = _state.value
+            val transitioning = state is BleState.Connecting ||
+                state is BleState.Discovering ||
+                state is BleState.Authenticating ||
+                state is BleState.Subscribing
+            if (connectInProgress || transitioning) {
+                log.add("BLE", "Ignoring connect request: connection already in progress")
+                return
+            }
+            connectInProgress = true
+        }
         scope.launch {
-            manualDisconnect = false
-            reconnectAttempt = 0
-            cancelReconnect()
-            connectInternal(address, name, isReconnect = false)
+            try {
+                manualDisconnect = false
+                reconnectAttempt = 0
+                cancelReconnect()
+                connectInternal(address, name, isReconnect = false)
+            } finally {
+                synchronized(connectLock) { connectInProgress = false }
+            }
         }
     }
 
@@ -369,7 +387,18 @@ class BleManager(
                 return@launch
             }
             log.add("BLE", "Reconnect attempt #$attempt")
-            connectInternal(address, null, isReconnect = true)
+            synchronized(connectLock) {
+                if (connectInProgress || gatt != null) {
+                    log.add("BLE", "Reconnect skipped: GATT connection already active or in progress")
+                    return@launch
+                }
+                connectInProgress = true
+            }
+            try {
+                connectInternal(address, null, isReconnect = true)
+            } finally {
+                synchronized(connectLock) { connectInProgress = false }
+            }
         }
     }
 
@@ -539,6 +568,7 @@ class BleManager(
         value: ByteArray,
     ) {
         if (bluetoothGatt !== gatt) return
+        log.add("RX RAW", "${shortUuid(characteristic.uuid)} ${FrameCodec.hex(value)}")
         when (characteristic.uuid) {
             FrameCodec.CHAR_BUTTONS -> handleButtonNotification(value)
             FrameCodec.CHAR_DATA_CONTROL -> {
@@ -582,6 +612,11 @@ class BleManager(
         val button = FrameCodec.decodeButton(raw)
         val decoded = button?.displayName ?: "UNKNOWN"
         log.add("RX BUTTON", "$hex  ->  $decoded")
+        when (button) {
+            FrameCodec.ButtonCode.MODE_SAB -> _phoneMode.value = PhoneMode.PHONE
+            FrameCodec.ButtonCode.MODE_HU -> _phoneMode.value = PhoneMode.SCOOTER
+            else -> Unit
+        }
         _rawButtons.tryEmit(
             RawButtonEvent(
                 raw = raw,
@@ -789,6 +824,22 @@ class BleManager(
         assignmentControl: BluetoothGattCharacteristic,
     ) {
         var requestId = 1
+        for (volumeUp in listOf(true, false)) {
+            val label = if (volumeUp) "VOLUME_UP" else "VOLUME_DOWN"
+            val packet = FrameCodec.buildVolumeAssignment(requestId, volumeUp)
+            log.add(
+                "TX ASSIGN",
+                "volume $label id=$requestId hex=${FrameCodec.hex(packet)}",
+            )
+            writeCharacteristic(
+                bluetoothGatt,
+                assignmentControl,
+                packet,
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+            )
+            delay(80)
+            requestId++
+        }
         val functions = listOf(
             FrameCodec.ButtonCode.PREVIOUS,
             FrameCodec.ButtonCode.NEXT,
@@ -890,8 +941,7 @@ class BleManager(
         val dataControl = currentGatt.getService(FrameCodec.SERVICE_DATA_COMM)
             ?.getCharacteristic(FrameCodec.CHAR_DATA_CONTROL) ?: return
         val requestId = phoneRequestId
-        phoneRequestId = (phoneRequestId + 1) and 0xFFFF
-        if (phoneRequestId == 0) phoneRequestId = 1
+        phoneRequestId = (phoneRequestId + 1) and 0xFF
         val packet = FrameCodec.buildPhoneModeRequest(requestId)
         log.add("TX DATA", "phone-mode request id=$requestId hex=${FrameCodec.hex(packet)}")
         runCatching {
