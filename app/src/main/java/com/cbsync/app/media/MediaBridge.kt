@@ -15,7 +15,7 @@ import android.view.KeyEvent
 import com.cbsync.app.ble.DebugLog
 import com.cbsync.app.data.MediaAppMode
 import com.cbsync.app.data.SettingsStore
-import com.cbsync.app.service.MediaSessionAccessService
+import com.cbsync.app.notifications.RideNotificationListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +57,7 @@ class MediaBridge(
     private val sessionManager = appContext.getSystemService(MediaSessionManager::class.java)
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val listenerComponent = ComponentName(appContext, MediaSessionAccessService::class.java)
+    private val listenerComponent = ComponentName(appContext, RideNotificationListener::class.java)
 
     private val _state = MutableStateFlow(MediaState())
     val state: StateFlow<MediaState> = _state.asStateFlow()
@@ -85,7 +85,9 @@ class MediaBridge(
             Settings.Secure.getString(appContext.contentResolver, "enabled_notification_listeners")
         }.getOrNull() ?: return false
         return flat.split(':').any { entry ->
-            ComponentName.unflattenFromString(entry)?.packageName == appContext.packageName
+            val component = ComponentName.unflattenFromString(entry) ?: return@any false
+            component.packageName == appContext.packageName &&
+                component.className == listenerComponent.className
         }
     }
 

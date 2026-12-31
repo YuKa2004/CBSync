@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.cbsync.app.service.RideService
+import com.cbsync.app.ui.BlocklistScreen
 import com.cbsync.app.ui.DebugScreen
 import com.cbsync.app.ui.SettingsScreen
 
@@ -95,16 +96,27 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f),
                                 ) { Text("Settings") }
                             }
+                            if (tab == 2) {
+                                Button(
+                                    onClick = { tab = 2 },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Blocklist") }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { tab = 2 },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Blocklist") }
+                            }
                         }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
                         ) {
-                            if (tab == 0) {
-                                DebugScreen(service = service)
-                            } else {
-                                SettingsScreen(service = service)
+                            when (tab) {
+                                0 -> DebugScreen(service = service)
+                                1 -> SettingsScreen(service = service)
+                                else -> BlocklistScreen(service = service)
                             }
                         }
                     }

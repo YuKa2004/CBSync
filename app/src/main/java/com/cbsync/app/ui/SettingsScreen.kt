@@ -50,7 +50,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.cbsync.app.data.MediaAppMode
 import com.cbsync.app.input.GestureMapping
 import com.cbsync.app.media.MediaAppInfo
-import com.cbsync.app.service.MediaSessionAccessService
+import com.cbsync.app.notifications.RideNotificationListener
 import com.cbsync.app.service.RideService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -120,6 +120,8 @@ fun SettingsScreen(service: RideService?) {
         )
 
         TtsCard(service = service, ttsStatus = ttsStatus)
+
+        NavigationAnnouncementCard(service = service, settings = settings, scope = scope)
 
         GestureMappingCard()
         Spacer(Modifier.height(12.dp))
@@ -422,6 +424,46 @@ private fun TtsCard(service: RideService, ttsStatus: com.cbsync.app.media.TtsSta
 }
 
 @Composable
+private fun NavigationAnnouncementCard(
+    service: RideService,
+    settings: com.cbsync.app.data.AppSettings,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "Navigation & Alerts",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Speak Google Maps directions", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Announce parsed turn-by-turn prompts via TTS in addition to the Debug log.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(
+                    checked = settings.spokenNavigationEnabled,
+                    onCheckedChange = { checked ->
+                        scope.launch {
+                            service.settingsStore.setSpokenNavigationEnabled(checked)
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun GestureMappingCard() {
     Card(Modifier.fillMaxWidth()) {
         Column(
@@ -456,7 +498,7 @@ private fun GestureMappingCard() {
 }
 
 @Composable
-private fun SettingRow(label: String, value: String) {
+internal fun SettingRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth()) {
         Text(
             text = "$label:",
@@ -472,8 +514,8 @@ private fun SettingRow(label: String, value: String) {
     }
 }
 
-private fun openNotificationAccessSettings(context: Context) {
-    val component = ComponentName(context, MediaSessionAccessService::class.java)
+internal fun openNotificationAccessSettings(context: Context) {
+    val component = ComponentName(context, RideNotificationListener::class.java)
     val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).apply {
         putExtra(
             Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,

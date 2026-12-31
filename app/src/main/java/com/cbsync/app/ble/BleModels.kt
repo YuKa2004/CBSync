@@ -86,4 +86,9 @@ class DebugLog(private val maxEntries: Int = 1500) {
     }
 
     fun exportText(): String = _entries.value.joinToString("\n") { it.format() }
+
+    companion object {
+        /** Process-wide log shared by RideService, the notification listener and other modules. */
+        val shared: DebugLog by lazy { DebugLog() }
+    }
 }

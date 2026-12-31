@@ -824,6 +824,66 @@ class BleManager(
         )
     }
 
+    /**
+     * Hook for the notification/navigation pipeline. Sends a cluster-indicator frame only when
+     * the protocol flag in [UnverifiedLcdFrames] is enabled after live capture; otherwise logs it.
+     */
+    fun forwardClusterAlert(kind: FrameCodec.ClusterAlertKind, active: Boolean) {
+        val frame = UnverifiedLcdFrames.buildAlertIconFrame(kind, active)
+        if (frame == null) {
+            log.add(
+                "BLE",
+                "Cluster ${kind.label} icon ${if (active) "ON" else "OFF"} " +
+                    "(unverified LCD frame disabled)",
+            )
+            return
+        }
+        sendUnverifiedDataFrame(frame, "cluster ${kind.label} icon")
+    }
+
+    fun forwardNavigationUpdate(maneuver: String, distanceText: String?, roadName: String?) {
+        val frame = UnverifiedLcdFrames.buildNavigationFrame(maneuver, distanceText, roadName)
+        val summary = listOfNotNull(
+            maneuver.takeIf { it.isNotBlank() },
+            roadName?.takeIf { it.isNotBlank() }?.let { "onto $it" },
+            distanceText?.takeIf { it.isNotBlank() }?.let { "in $it" },
+        ).joinToString(" ")
+        if (frame == null) {
+            log.add("BLE", "Nav display update: $summary (unverified LCD frame disabled)")
+            return
+        }
+        sendUnverifiedDataFrame(frame, "navigation $summary")
+    }
+
+    private fun sendUnverifiedDataFrame(frame: ByteArray, label: String) {
+        scope.launch {
+            val currentGatt = gatt
+            if (currentGatt == null || _state.value != BleState.Ready) {
+                log.add("BLE", "Skipped $label frame: bike not ready")
+                return@launch
+            }
+            val dataControl = currentGatt.getService(FrameCodec.SERVICE_DATA_COMM)
+                ?.getCharacteristic(FrameCodec.CHAR_DATA_CONTROL)
+            if (dataControl == null) {
+                log.add("BLE", "Skipped $label frame: Data.ControlPoint missing")
+                return@launch
+            }
+            val hex = FrameCodec.hex(frame)
+            runCatching {
+                writeCharacteristic(
+                    currentGatt,
+                    dataControl,
+                    frame,
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+                )
+            }.onSuccess {
+                log.add("TX DATA", "$label hex=$hex")
+            }.onFailure {
+                log.add("BLE", "$label write failed: ${it.message}")
+            }
+        }
+    }
+
     private suspend fun requestPhoneModeInternal() {
         val currentGatt = gatt ?: return
         if (_state.value != BleState.Ready) return

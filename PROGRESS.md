@@ -143,3 +143,41 @@ Scope kept to Module 3 (`MediaBridge` + `TtsEngine`), its Settings UI, and debug
 - `MediaSessionAccessService` exists only as the enabled-listener component required for `getActiveSessions`; Session 4 should extend/replace it with real notification handling.
 - `RideService` broader state machine/event bus, verified display-indicator BLE packets, Notifications/Blocklist/Maps, and Voice AI remain for later sessions.
 - No files staged/committed; no push.
+
+---
+
+## Session 4 — Notifications + Blocklist + Recent Picker + Google Maps Nav parser (BUILT, pending device verification)
+
+Scope kept to Module 4 only. Voice AI (Groq/Whisper/LLM, PTT capture, ToolExecutor) was intentionally **not** implemented.
+
+### Built
+- **Single NotificationListenerService**: removed `service/MediaSessionAccessService.kt`; added `notifications/RideNotificationListener.kt` and replaced the manifest entry so `AndroidManifest.xml` has exactly one `NotificationListenerService`. `MediaBridge` and notification-access settings now reference `RideNotificationListener`, preserving `MediaSessionManager.getActiveSessions()` compatibility. `MediaBridge.hasNotificationAccess()` now requires the exact `RideNotificationListener` component (old Session 3 component won't count).
+- **Room persistence** (`build.gradle.kts` + root: Room 2.6.1 + KSP `2.0.21-1.0.28`):
+  - `notifications/BlocklistDatabase.kt`: `AppRuleEntity` (package, label, enabled), `BlockedChatEntity` (id, package scope or global, conversation name, EXACT/CONTAINS match type, unique index), `RecentNotificationEntity` (package, conversation title, timestamp — **no message body**), DAO with transactional recent-buffer dedupe/trim to last 30, and `BlocklistDatabase` singleton (`blocklist.db`).
+  - `notifications/BlocklistStore.kt`: process-wide singleton backed by Room with `StateFlow` app rules / blocked chats / recent notifications, suspended seed of defaults (`com.whatsapp` → WhatsApp, `com.discord` → Discord, enabled), user app add with package label resolution, enable/disable app, add/delete blocked chat rules, case-insensitive EXACT or CONTAINS matching, and metadata-only recent recording.
+- **Filtering & alert pipeline** (`notifications/NotificationProcessor.kt`, `NotificationModels.kt`, `RideNotificationListener.kt`):
+  - Ignores self-posted, `FLAG_ONGOING_EVENT`, and `FLAG_GROUP_SUMMARY` notifications (except Google Maps navigation handled first because nav notifications are ongoing).
+  - Extracts sender/group/title/message from `EXTRA_CONVERSATION_TITLE`, `EXTRA_TITLE`, `EXTRA_TEXT`/`EXTRA_BIG_TEXT`, and `MessagingStyle` message bundles; deduplicates repeated updates by notification key + visible-content signature.
+  - Drops notifications from disabled apps or blocked chat/group rules silently (redacted debug-log note only).
+  - Stores allowed incoming notifications in the recent buffer, emits `NotificationAlert` via process-wide `NotificationBus`, and shares `DebugLog.shared` with `RideService`/UI.
+  - Caches direct-reply `RemoteInput` + `PendingIntent` actions in memory in `ReplyCache` keyed by package + chat title (and notification key) for Session 5 Voice AI replies.
+  - `NotificationAnnouncementQueue`: serialized TTS announcements with 4 s global / 12 s per-chat cooldowns; `RideService` builds spoken text ("Message from …") and calls `TtsEngine.speak()`.
+  - Exposes `BleManager.forwardClusterAlert()` / `forwardNavigationUpdate()` hooks. Unverified LCD payload bytes are isolated in `ble/UnverifiedLcdFrames.kt` behind `ENABLED = false` (placeholder builders return null and only log until a live CB350 capture verifies the frames).
+- **Google Maps turn-by-turn parser** (`notifications/MapsNavParser.kt`):
+  - Local-only parsing of `com.google.android.apps.maps` navigation notifications (title/text/big-text/sub-text/summary/info/text lines), distance extraction + metre conversion (`m`, `km`, `mi`, `ft`, `yd`), road extraction (`onto`, `on`, `toward(s)`, `via`), maneuver text cleanup, and mapping to `NavManeuver` enum (straight, turn/slight/sharp/keep left/right, U-turn, roundabout, merge, exit, depart, arrive, unknown).
+  - Deduplicates identical nav updates, logs `MAPS` entries to the Debug screen, forwards to `BleManager` (unverified frame flag), and optionally speaks `spokenText` when the new **Speak Google Maps directions** setting is enabled (`SettingsStore.spokenNavigationEnabled`, toggle added in Settings).
+- **Compose UI**:
+  - `MainActivity.kt` adds a third **Blocklist** tab.
+  - `ui/BlocklistScreen.kt`: notification-access status + onboarding shortcut; app toggles (seeded WhatsApp/Discord + add package input); manual blocked chat/group input with Exact/Contains selector + list with Delete buttons; **Recent Notifications** list (last 30 metadata-only entries) with one-tap **Block** buttons and Clear.
+
+### Verified
+- `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (JDK 17, Room/KSP resolved and KSP generated DAO code).
+- APK produced: `app/build/outputs/apk/debug/app-debug.apk`.
+- No `.apk`, `.log`, keys, `roadsync-src/`, or `ref-scooterlink/` staged/committed (none staged; no commit made).
+
+### Not yet verified / known notes
+- No Android device/emulator available in this environment: real WhatsApp/Discord/Maps notification shapes, notification-access re-grant after replacing the listener component, TTS announcements/cooldowns, reply-cache handles, and recent-picker behavior are **not runtime-tested**.
+- Users upgrading from Session 3 must re-enable notification access for the new `RideNotificationListener` component because the old `MediaSessionAccessService` component was removed.
+- Google Maps parser is built from standard title/text/extras patterns; verify against the installed Maps version and adjust patterns if needed. Spoken nav is off by default.
+- Unverified LCD cluster alert/navigation frames remain disabled (`UnverifiedLcdFrames.ENABLED = false`) pending live `btsnoop_hci.log` capture.
+- Voice AI (Groq/Whisper/LLM, PTT recording, LocalParser, ToolExecutor) remains for Session 5; no files staged/committed and no push.

@@ -49,6 +49,13 @@ object FrameCodec {
     val SERVICE_BATTERY: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
     val CHAR_BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
 
+    enum class ClusterAlertKind(val label: String) {
+        MESSAGE("message"),
+        CALL("call"),
+        MEDIA("media"),
+        NAVIGATION("navigation"),
+    }
+
     enum class ButtonCode(val raw: Int, val displayName: String) {
         PREVIOUS(0x01, "PREVIOUS"),
         NEXT(0x02, "NEXT"),

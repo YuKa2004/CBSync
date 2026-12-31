@@ -64,9 +64,9 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Permission anchor for MediaSessionManager active sessions (Session 3); no notification handling yet -->
+        <!-- Single NotificationListenerService: notification pipeline + MediaSession access -->
         <service
-            android:name=".service.MediaSessionAccessService"
+            android:name=".notifications.RideNotificationListener"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

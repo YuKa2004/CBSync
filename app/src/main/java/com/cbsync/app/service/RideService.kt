@@ -16,6 +16,7 @@ import com.cbsync.app.R
 import com.cbsync.app.ble.BleManager
 import com.cbsync.app.ble.BleState
 import com.cbsync.app.ble.DebugLog
+import com.cbsync.app.ble.FrameCodec
 import com.cbsync.app.ble.VehicleInfoRepository
 import com.cbsync.app.data.SecureStore
 import com.cbsync.app.data.SettingsStore
@@ -25,6 +26,11 @@ import com.cbsync.app.input.GestureMapping
 import com.cbsync.app.media.MediaAppSelector
 import com.cbsync.app.media.MediaBridge
 import com.cbsync.app.media.TtsEngine
+import com.cbsync.app.notifications.BlocklistStore
+import com.cbsync.app.notifications.NotificationAlert
+import com.cbsync.app.notifications.NotificationAnnouncementQueue
+import com.cbsync.app.notifications.NotificationBus
+import com.cbsync.app.notifications.NavEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +63,9 @@ class RideService : Service() {
         private set
     lateinit var ttsEngine: TtsEngine
         private set
+    lateinit var blocklistStore: BlocklistStore
+        private set
+    private lateinit var announcementQueue: NotificationAnnouncementQueue
 
     val phoneMode: StateFlow<com.cbsync.app.ble.PhoneMode>
         get() = bleManager.phoneMode
@@ -73,7 +82,7 @@ class RideService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        log = DebugLog()
+        log = DebugLog.shared
         secureStore = SecureStore(applicationContext)
         vehicleInfoRepository = VehicleInfoRepository(log)
         bleManager = BleManager(
@@ -85,8 +94,14 @@ class RideService : Service() {
         )
         buttonRouter = ButtonRouter(serviceScope)
         settingsStore = SettingsStore(applicationContext, serviceScope)
+        blocklistStore = BlocklistStore.get(applicationContext)
         mediaAppSelector = MediaAppSelector(applicationContext)
         ttsEngine = TtsEngine(applicationContext, log, serviceScope)
+        announcementQueue = NotificationAnnouncementQueue(
+            scope = serviceScope,
+            speak = { text -> ttsEngine.speak(text) },
+            log = log,
+        )
         mediaBridge = MediaBridge(
             context = applicationContext,
             settingsStore = settingsStore,
@@ -129,6 +144,49 @@ class RideService : Service() {
                 updateNotification(state)
             }
         }
+        serviceScope.launch {
+            NotificationBus.alerts.collect { alert ->
+                handleNotificationAlert(alert)
+            }
+        }
+        serviceScope.launch {
+            NotificationBus.navEvents.collect { event ->
+                handleNavEvent(event)
+            }
+        }
+    }
+
+    private fun handleNotificationAlert(alert: NotificationAlert) {
+        announcementQueue.enqueue(
+            chatKey = "${alert.packageName}|${alert.conversationTitle}",
+            text = buildAnnouncementText(alert),
+        )
+        bleManager.forwardClusterAlert(FrameCodec.ClusterAlertKind.MESSAGE, active = true)
+    }
+
+    private fun buildAnnouncementText(alert: NotificationAlert): String {
+        val sender = alert.senderTitle?.takeIf { it.isNotBlank() }
+        val chat = alert.conversationTitle
+        val origin = when {
+            sender == null || sender.equals(chat, ignoreCase = true) ->
+                "Message from $chat"
+            else -> "Message from $sender in $chat"
+        }
+        val body = alert.messageText?.trim()?.takeIf { it.isNotEmpty() }
+            ?.take(180)
+        return if (body == null) origin else "$origin: $body"
+    }
+
+    private fun handleNavEvent(event: NavEvent) {
+        bleManager.forwardNavigationUpdate(
+            maneuver = event.maneuverText.ifBlank { event.maneuver.label },
+            distanceText = event.distanceText,
+            roadName = event.roadName,
+        )
+        bleManager.forwardClusterAlert(FrameCodec.ClusterAlertKind.NAVIGATION, active = true)
+        if (settingsStore.settings.value.spokenNavigationEnabled) {
+            announcementQueue.enqueue("maps_nav", event.spokenText)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -141,6 +199,7 @@ class RideService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        announcementQueue.close()
         mediaBridge.close()
         ttsEngine.shutdown()
         bleManager.close()
