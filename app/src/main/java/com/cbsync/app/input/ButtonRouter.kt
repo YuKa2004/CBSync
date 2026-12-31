@@ -27,17 +27,20 @@ data class ButtonGestureEvent(
 /**
  * Turns the raw one-byte button notifications (0x01..0x0A) into gestures.
  *
- * The bike sends one byte per press and auto-repeats while a button is held (~0.2-0.4 s).
- * - One burst -> SHORT_PRESS after the release-silence window.
- * - Two bursts merged within the repeat gap -> DOUBLE_TAP (a hold produces a third repeat,
- *   or lasts past longPressMs -> LONG_PRESS).
- * - A held button emits LONG_PRESS once as soon as it is recognized; further repeats are ignored.
+ * The bike sends one byte per press and auto-repeats while a button is held.
+ * - Buttons with no double-tap action mapped emit SHORT_PRESS immediately on arrival (no wait),
+ *   while still merging auto-repeat bursts for LONG_PRESS detection.
+ * - Buttons with a double-tap action wait a tight [doubleTapWindowMs] (250 ms) for a second
+ *   press; one burst finalizes as SHORT_PRESS, two or more as DOUBLE_TAP.
+ * - A hold (repeat reaching the long-press threshold) emits LONG_PRESS once; further repeats are
+ *   ignored until the burst ends.
  */
 class ButtonRouter(
     private val scope: CoroutineScope,
     private val longPressMs: Long = 650L,
     private val repeatGapMaxMs: Long = 450L,
-    private val releaseSilenceMs: Long = 500L,
+    private val doubleTapWindowMs: Long = 250L,
+    private val hasDoubleTapAction: (ButtonCode) -> Boolean = { GestureMapping.hasDoubleTapAction(it) },
 ) {
     private data class Burst(
         val raw: Int,
@@ -45,8 +48,10 @@ class ButtonRouter(
         val firstAt: Long,
         var lastAt: Long,
         var count: Int,
+        var shortEmitted: Boolean,
         var longEmitted: Boolean,
-        var releaseJob: Job?,
+        val hasDoubleTap: Boolean,
+        var timerJob: Job?,
     )
 
     private val _events = MutableSharedFlow<ButtonGestureEvent>(extraBufferCapacity = 32)
@@ -61,79 +66,126 @@ class ButtonRouter(
         val emissions = mutableListOf<ButtonGestureEvent>()
 
         synchronized(lock) {
-            val existing = activeBursts[raw]
-            if (existing != null && now - existing.lastAt <= repeatGapMaxMs) {
+            var existing = activeBursts[raw]
+            if (existing != null) {
+                val sinceLast = now - existing.lastAt
+                if (sinceLast > repeatGapMaxMs) {
+                    existing.timerJob?.cancel()
+                    activeBursts.remove(raw)
+                    existing = null
+                } else if (existing.hasDoubleTap && !existing.shortEmitted &&
+                    !existing.longEmitted && sinceLast >= doubleTapWindowMs
+                ) {
+                    // The pending double-tap window already elapsed before its timer ran;
+                    // finalize the previous burst and treat this opcode as a new press.
+                    existing.shortEmitted = true
+                    existing.timerJob?.cancel()
+                    activeBursts.remove(raw)
+                    val gesture = if (existing.count >= 2) {
+                        ButtonGesture.DOUBLE_TAP
+                    } else {
+                        ButtonGesture.SHORT_PRESS
+                    }
+                    emissions += event(existing, gesture)
+                    existing = null
+                }
+            }
+
+            if (existing != null) {
                 existing.lastAt = now
                 existing.count += 1
-                existing.releaseJob?.cancel()
-                if (!existing.longEmitted && (existing.count >= 3 || now - existing.firstAt >= longPressMs)) {
+                if (!existing.longEmitted && shouldEmitLong(existing, now)) {
                     existing.longEmitted = true
-                    emissions += ButtonGestureEvent(
-                        button = button,
-                        gesture = ButtonGesture.LONG_PRESS,
-                        rawOpcode = raw,
-                        timestamp = System.currentTimeMillis(),
-                    )
+                    existing.timerJob?.cancel()
+                    existing.timerJob = scheduleCleanup(raw)
+                    emissions += event(existing, ButtonGesture.LONG_PRESS)
+                } else if (existing.hasDoubleTap && !existing.shortEmitted && !existing.longEmitted) {
+                    existing.timerJob?.cancel()
+                    existing.timerJob = scheduleDoubleTapDecision(raw)
+                } else {
+                    existing.timerJob?.cancel()
+                    existing.timerJob = scheduleCleanup(raw)
                 }
-                existing.releaseJob = scheduleRelease(raw)
             } else {
-                if (existing != null) {
-                    finalizeBurstLocked(existing, emissions)
-                    activeBursts.remove(raw)
-                }
+                val doubleTapMapped = hasDoubleTapAction(button)
                 val burst = Burst(
                     raw = raw,
                     button = button,
                     firstAt = now,
                     lastAt = now,
                     count = 1,
+                    shortEmitted = !doubleTapMapped,
                     longEmitted = false,
-                    releaseJob = null,
+                    hasDoubleTap = doubleTapMapped,
+                    timerJob = null,
                 )
                 activeBursts[raw] = burst
-                burst.releaseJob = scheduleRelease(raw)
+                if (doubleTapMapped) {
+                    burst.timerJob = scheduleDoubleTapDecision(raw)
+                } else {
+                    // No double-tap action mapped: fire short press immediately on arrival.
+                    emissions += event(burst, ButtonGesture.SHORT_PRESS)
+                    burst.timerJob = scheduleCleanup(raw)
+                }
             }
         }
 
         emissions.forEach { _events.tryEmit(it) }
     }
 
-    private fun scheduleRelease(raw: Int): Job = scope.launch {
-        delay(releaseSilenceMs)
+    private fun shouldEmitLong(burst: Burst, now: Long): Boolean =
+        burst.count >= 3 || now - burst.firstAt >= longPressMs
+
+    private fun scheduleDoubleTapDecision(raw: Int): Job = scope.launch {
+        delay(doubleTapWindowMs)
         val emissions = mutableListOf<ButtonGestureEvent>()
         synchronized(lock) {
             val burst = activeBursts[raw] ?: return@synchronized
             val idleFor = SystemClock.elapsedRealtime() - burst.lastAt
-            if (idleFor + 10 < releaseSilenceMs) {
-                // A newer notification rescheduled a fresh timer; let that timer finish.
+            if (idleFor < doubleTapWindowMs) {
+                burst.timerJob = scheduleDoubleTapDecision(raw)
                 return@synchronized
             }
-            burst.releaseJob = null
-            finalizeBurstLocked(burst, emissions)
+            burst.timerJob = null
+            if (!burst.longEmitted && !burst.shortEmitted) {
+                burst.shortEmitted = true
+                val gesture = if (burst.count >= 2) {
+                    ButtonGesture.DOUBLE_TAP
+                } else {
+                    ButtonGesture.SHORT_PRESS
+                }
+                emissions += event(burst, gesture)
+            }
             activeBursts.remove(raw)
         }
         emissions.forEach { _events.tryEmit(it) }
     }
 
-    private fun finalizeBurstLocked(burst: Burst, out: MutableList<ButtonGestureEvent>) {
-        burst.releaseJob?.cancel()
-        burst.releaseJob = null
-        if (burst.longEmitted) return
-        val gesture = when {
-            burst.count >= 2 -> ButtonGesture.DOUBLE_TAP
-            else -> ButtonGesture.SHORT_PRESS
+    private fun scheduleCleanup(raw: Int): Job = scope.launch {
+        delay(repeatGapMaxMs)
+        synchronized(lock) {
+            val burst = activeBursts[raw] ?: return@synchronized
+            val idleFor = SystemClock.elapsedRealtime() - burst.lastAt
+            if (idleFor < repeatGapMaxMs) {
+                burst.timerJob = scheduleCleanup(raw)
+                return@synchronized
+            }
+            burst.timerJob = null
+            activeBursts.remove(raw)
         }
-        out += ButtonGestureEvent(
+    }
+
+    private fun event(burst: Burst, gesture: ButtonGesture): ButtonGestureEvent =
+        ButtonGestureEvent(
             button = burst.button,
             gesture = gesture,
             rawOpcode = burst.raw,
             timestamp = System.currentTimeMillis(),
         )
-    }
 
     fun reset() {
         synchronized(lock) {
-            activeBursts.values.forEach { it.releaseJob?.cancel() }
+            activeBursts.values.forEach { it.timerJob?.cancel() }
             activeBursts.clear()
         }
     }

@@ -245,3 +245,39 @@ The planned Groq/Whisper/LLM Voice AI module was intentionally replaced with a l
 
 ### Next
 - Remaining live verification: LCD/display frames, volume up/down button forwarding, and other physical controls not on this CB350 handlebar cluster.
+
+---
+
+## Session 6 — Battery-efficient auto-connect, dual-device, input determinism & Material You UI (BUILT, pending device verification)
+
+### Built
+- **CompanionDeviceManager auto-connect (zero-drain background wake)**:
+  - `companion/BikeCompanionManager.kt`: manages CDM association state (`StateFlow<CompanionState>`), API 33+ `associate(request, executor, callback)` with `onAssociationPending`/`onAssociationCreated` consent flow, API 31–32 legacy `associate(request, callback, handler)` fallback, `myAssociations`/`associations` reading with uppercase MAC normalization, `startObservingDevicePresence` only for the saved/associated bike while Auto-Connect is enabled, `stopObservingDevicePresence` when disabled, and `forget()` via association ID (`disassociate(int)` on API 33+) or legacy MAC fallback. If CDM is unavailable or association is declined, normal BLE scan/connect remains the fallback.
+  - `companion/BikePresenceService.kt`: `CompanionDeviceService` using the API 31+ `onDeviceAppeared(String)` callback (API 33+ default `AssociationInfo` overload delegates to it); starts `RideService` with `ACTION_BIKE_APPEARED` + address via `ContextCompat.startForegroundService` so the service can be woken from the background.
+  - `AndroidManifest.xml`: added `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE`, `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`, optional `android.software.companion_device_setup` feature, and the `BikePresenceService` declaration (`BIND_COMPANION_DEVICE_SERVICE`, `android.companion.CompanionDeviceService` intent filter).
+  - `RideService`: auto-connects on service start and on bike-presence wake when Auto-Connect is enabled; waits for the persisted settings snapshot before acting. Association itself is initiated from Settings (Activity) because CDM consent requires launching the system `IntentSender` via `StartIntentSenderForResult`; `RideService` never tries to launch the consent UI from a service.
+  - Auto-sleep: when the bike leaves `Ready` and stays disconnected (`Reconnecting`/`Disconnected`/`Error`), a timer arms once from the start of the disconnection episode (not reset by intermediate reconnect attempts) and gives reconnect attempts until the deadline. On expiry `RideService` closes the BLE manager, stops foreground, and `stopSelf()`s cleanly. `BleManager.close()` resets connected state, battery, phone mode, and vehicle info to `Idle`. Manual connect cancels the pending timer. Default 60 s, configurable 15–3600 s (Settings chips 30 s / 1 min / 2 min / 5 min).
+- **Dual-device bike + headset**:
+  - `media/HeadsetMonitor.kt`: event-driven `AudioManager.registerAudioDeviceCallback()` monitor (`StateFlow<HeadsetState>`) tracking A2DP, SCO, BLE headset/speaker, hearing aid, USB, and wired outputs (name + connected state). No polling loop; unregisters on service destroy.
+  - `SettingsStore`: added `spokenAlertsEnabled` (default true), `speakAlertsOnlyWithHeadset` (default true), `autoResumeMusicOnConnect` (default false), `autoConnectEnabled` (default true), `autoSleepTimeoutSec` (default 60), plus a `loaded` StateFlow for first-snapshot gating.
+  - `RideService`: spoken alerts and navigation announcements are suppressed when disabled or when "Speak alerts only when headset connected" is ON and no headset is attached. Auto-resume arms on the transition to Bike Ready + Headset connected and calls new `MediaBridge.play()` only when enabled. Existing `TtsEngine` `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` + `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` behavior is preserved.
+- **Input/QoL determinism**:
+  - `ButtonRouter`: buttons without a mapped double-tap action emit `SHORT_PRESS` immediately on arrival while merging repeats for `LONG_PRESS`; double-tap buttons wait a tight 250 ms idle window; long-press threshold/repeat handling preserved. Removed the 500 ms release-silence delay.
+  - `GestureMapping`: added `STOP_TTS_OR_MUTE`; Back short-press now stops active TTS or toggles mute (removing the duplicate previous-track mapping shared with Previous). Previous/Next/Select short actions unchanged.
+  - Startup log dedupe: `DebugLog.addOnce(key, tag, message)`; `MediaBridge` uses a single settings collector (removed duplicate init `refresh()`), and repeated no-session/status media fallback lines plus TTS init/model lines are logged once.
+- **Material You UI**:
+  - `ui/Theme.kt`: `CBSyncTheme` uses Material 3 dynamic dark/light color schemes from the system wallpaper (API 31+ / minSdk 31) following system theme, with a clean teal fallback palette if dynamic color is disabled.
+  - `MainActivity`: `enableEdgeToEdge()`, bottom `NavigationBar` with **Ride**, **Blocklist**, **Settings** tabs; Settings links to a dedicated Developer / BLE Debug screen with a top app bar and back handling.
+  - `ui/RideScreen.kt`: new home screen with bike status (battery, phone mode), headset status, primary connect/scan/disconnect card, scan results, now-playing controls, active navigation card, quick toggles, and vehicle identity.
+  - `ui/SettingsScreen.kt`: regrouped cards including Dual-Device & Auto-Connect (headset, alert-only-with-headset, auto-resume, Auto-Connect + CDM association launcher, auto-sleep timeout chips), Permissions Health Check, gesture mapping, assistant, media/TTS, and Developer / BLE Debug link.
+  - `ui/DebugScreen.kt`: restyled and moved raw HEX log, BLE diagnostics, vehicle info, scan/connect, and simulated handlebar buttons into the dedicated Developer screen (scrollable, reachable only from Settings).
+  - Shared `ui/Components.kt` and `ui/PermissionUtils.kt`; added `androidx.compose.material:material-icons-core` for navigation icons.
+
+### Verified
+- `./gradlew assembleDebug --console=plain` — **BUILD SUCCESSFUL** (JDK 17); APK at `app/build/outputs/apk/debug/app-debug.apk`. Only existing deprecation warnings remain.
+- `./gradlew lintDebug` was run for API-level checking: no `NewApi` issues in the new companion code after API guards/`@RequiresApi(TIRAMISU)` (lint still reports pre-existing `MissingPermission`/`ProduceState`/manifest errors unrelated to this session).
+- No live Android device/emulator available in this environment: CDM consent/background wake, auto-sleep timing, headset callback/auto-resume, gesture timing, and the new Compose UI are **not runtime-tested**.
+- `git status` checked: no `.apk`, `.aar`, `.log`, `local.properties`, or `roadsync-src/` staged/tracked; changes left unstaged, no commit, no push.
+
+### Next
+- Live-test on CB350 H'ness + Android phone: associate bike via Settings CDM prompt, verify background wake when bike powers on, verify 60 s auto-sleep, headset TTS gating/auto-resume, Back short stop-TTS/mute, and 250 ms double-tap/long-press behavior. Re-verify Stack A handshake, 2-byte phone-mode request, assignments, and handlebar buttons remain intact.

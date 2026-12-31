@@ -4,6 +4,9 @@
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
+    <uses-feature
+        android:name="android.software.companion_device_setup"
+        android:required="false" />
 
     <!-- Legacy Bluetooth permissions (Android 11 and below) -->
     <uses-permission
@@ -27,6 +30,10 @@
 
     <!-- Special permission for reliable background voice-assistant launch (Android 14/15) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- CompanionDeviceManager: observe bike presence and let it wake RideService from background -->
+    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
 
     <!-- Declared for future features; requested only when those features are enabled -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -72,6 +79,16 @@
             android:name=".service.RideService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- CompanionDeviceService: system wakes CBSync when the associated bike powers on -->
+        <service
+            android:name=".companion.BikePresenceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
 
         <!-- Single NotificationListenerService: notification pipeline + MediaSession access -->
         <service

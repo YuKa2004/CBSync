@@ -9,6 +9,7 @@ enum class GestureAction(val description: String) {
     VOLUME_MUTE("Toggle mute"),
     SPEAK_TEST("Speak test announcement"),
     STOP_ANNOUNCEMENT("Stop announcement"),
+    STOP_TTS_OR_MUTE("Stop TTS / Mute"),
     TRIGGER_ASSISTANT("Trigger voice assistant"),
     NONE("No action"),
 }
@@ -40,7 +41,7 @@ object GestureMapping {
         ),
         GestureMapRow(
             control = "Back",
-            short = GestureAction.PREVIOUS_TRACK,
+            short = GestureAction.STOP_TTS_OR_MUTE,
             double = GestureAction.PLAY_PAUSE,
             long = GestureAction.STOP_ANNOUNCEMENT,
         ),
@@ -88,7 +89,7 @@ object GestureMapping {
                 ButtonGesture.LONG_PRESS -> GestureAction.VOLUME_MUTE
             }
             com.cbsync.app.ble.FrameCodec.ButtonCode.BACK -> when (gesture) {
-                ButtonGesture.SHORT_PRESS -> GestureAction.PREVIOUS_TRACK
+                ButtonGesture.SHORT_PRESS -> GestureAction.STOP_TTS_OR_MUTE
                 ButtonGesture.DOUBLE_TAP -> GestureAction.PLAY_PAUSE
                 ButtonGesture.LONG_PRESS -> GestureAction.STOP_ANNOUNCEMENT
             }
@@ -112,4 +113,7 @@ object GestureMapping {
             com.cbsync.app.ble.FrameCodec.ButtonCode.MODE_HU,
             -> GestureAction.NONE
         }
+
+    fun hasDoubleTapAction(button: com.cbsync.app.ble.FrameCodec.ButtonCode): Boolean =
+        actionFor(button, ButtonGesture.DOUBLE_TAP) != GestureAction.NONE
 }

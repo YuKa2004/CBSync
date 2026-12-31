@@ -199,12 +199,12 @@ class TtsEngine(
                 }.onFailure {
                     log.add("TTS", "Android TTS configuration failed: ${it.message}")
                 }
-                log.add("TTS", "Android TextToSpeech ready (fallback engine)")
+                log.addOnce("tts-android-ready", "TTS", "Android TextToSpeech ready (fallback engine)")
                 val pending = pendingAndroidText
                 pendingAndroidText = null
                 if (pending != null) mainHandler.post { speakAndroidInternal(pending) }
             } else {
-                log.add("TTS", "Android TextToSpeech initialization failed")
+                log.addOnce("tts-android-init-failed", "TTS", "Android TextToSpeech initialization failed")
             }
             _status.update { it.copy(androidTtsReady = androidTtsReady) }
         }
@@ -350,7 +350,7 @@ class TtsEngine(
             else ->
                 "No ONNX voice model installed in ${externalTtsDir.absolutePath}; using Android TTS fallback"
         }
-        log.add("TTS", message)
+        log.addOnce("tts-model-$message", "TTS", message)
     }
 
     private data class SherpaModel(

@@ -273,6 +273,11 @@ class BleManager(
         stopKeepAlive()
         stopScan()
         closeCurrentGatt("Service closed")
+        _connectedAddress.value = null
+        _batteryLevel.value = null
+        _phoneMode.value = PhoneMode.UNKNOWN
+        vehicleInfoRepository.reset()
+        _state.value = BleState.Idle
     }
 
     private fun cancelReconnect() {

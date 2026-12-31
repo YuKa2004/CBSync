@@ -74,10 +74,10 @@ class MediaBridge(
         }
 
     init {
+        // Single collector; avoid a second startup refresh that produced duplicate [MEDIA] lines.
         scope.launch {
             settingsStore.settings.collect { refresh() }
         }
-        refresh()
     }
 
     fun hasNotificationAccess(): Boolean {
@@ -248,14 +248,16 @@ class MediaBridge(
             if (packageName == null) {
                 val target = fallbackTarget(settings)
                 if (target != null) {
-                    log.add("MEDIA", "No active session; fallback target ${appSelector.labelFor(target)} ($target)")
+                    val message = "No active session; fallback target ${appSelector.labelFor(target)} ($target)"
+                    log.addOnce("media-fallback-$target", "MEDIA", message)
                 } else {
-                    log.add("MEDIA", "No active media session")
+                    log.addOnce("media-no-active-session", "MEDIA", "No active media session")
                 }
             } else {
                 val nowPlaying = if (isPlaying) "playing" else "paused"
                 val track = listOfNotNull(title, artist).joinToString(" — ").ifBlank { "unknown track" }
-                log.add("MEDIA", "${appSelector.labelFor(packageName)} $nowPlaying: $track")
+                val message = "${appSelector.labelFor(packageName)} $nowPlaying: $track"
+                log.addOnce("media-status-$signature", "MEDIA", message)
             }
         }
     }
@@ -277,6 +279,26 @@ class MediaBridge(
                 log.add("MEDIA", "Play/Pause: no active session and no preferred app selected")
             } else {
                 dispatchMediaKey(target, KeyEvent.KEYCODE_MEDIA_PLAY, launchIfNoReceiver = true)
+            }
+        }
+        refreshOnMain(requestSessions = false)
+    }
+
+    /** Starts/resumes playback without toggling it off (used by auto-resume on Bike + Headset). */
+    fun play() = onMain {
+        val settings = settingsStore.settings.value
+        val controller = selectedController(settings)
+        if (controller != null) {
+            if (controller.playbackState?.state != PlaybackState.STATE_PLAYING) {
+                controller.transportControls.play()
+                log.add("MEDIA", "Auto-resume Play (${appSelector.labelFor(controller.packageName)})")
+            }
+        } else {
+            val target = fallbackTarget(settings)
+            if (target != null) {
+                dispatchMediaKey(target, KeyEvent.KEYCODE_MEDIA_PLAY, launchIfNoReceiver = true)
+            } else {
+                log.add("MEDIA", "Auto-resume: no active session and no preferred app")
             }
         }
         refreshOnMain(requestSessions = false)

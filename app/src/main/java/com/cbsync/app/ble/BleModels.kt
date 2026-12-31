@@ -73,12 +73,23 @@ class DebugLog(private val maxEntries: Int = 1500) {
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
     val entries: StateFlow<List<LogEntry>> = _entries.asStateFlow()
 
+    private val onceKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     fun add(tag: String, message: String) {
         val entry = LogEntry(System.currentTimeMillis(), tag, message)
         _entries.update { old ->
             val next = old + entry
             if (next.size > maxEntries) next.takeLast(maxEntries) else next
         }
+    }
+
+    /**
+     * Adds [message] only once per process for [key]. Used for noisy startup/status lines that
+     * would otherwise repeat every time the foreground service is recreated.
+     */
+    fun addOnce(key: String, tag: String, message: String) {
+        if (!onceKeys.add(key)) return
+        add(tag, message)
     }
 
     fun clear() {

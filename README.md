@@ -11,13 +11,16 @@ CBSync is a standalone Android companion app for the Honda CB350 H'ness LCD clus
 ## Features
 
 - **BLE connection & handshake** — scans for the bike by Stack A service UUIDs, performs the RSA-1024 / AES-128-ECB handshake, stores the bike key encrypted on-device, reads vehicle/device info, and keeps the connection alive in a foreground service.
-- **Handlebar buttons & gestures** — decodes `0x01..0x0A` button notifications into short press, double tap, and long press.
-- **Media control** — play/pause, next/previous, volume/mute via `MediaSessionManager`; supports "Auto (Active Player)" or a preferred app selected from installed media apps (including an option to show all installed apps).
+- **Handlebar buttons & gestures** — decodes `0x01..0x0A` button notifications into short press, double tap, and long press. Buttons without a double-tap action fire their short press immediately; double-tap buttons use a tight 250 ms window.
+- **Battery-efficient auto-connect** — optional `CompanionDeviceManager` association wakes CBSync when `HONDA BTU` powers on, even from the background. Falls back to normal BLE scan/connect if association is unavailable or declined. An Auto-sleep timeout stops the foreground ride service after the bike stays disconnected (default 60 s, configurable in Settings).
+- **Dual-device bike + headset** — event-driven headset monitoring via `AudioManager` (no polling). Optional settings: "Speak alerts only when headset connected" (default ON) and "Auto-resume music when Bike + Headset connect" (default OFF).
+- **Media control** — play/pause, next/previous, volume/mute via `MediaSessionManager`; supports "Auto (Active Player)" or a preferred app selected from installed media apps (including an option to show all installed apps). Volume, function assignments, and the live-verified 2-byte phone-mode request are preserved.
 - **Local TTS announcements** — optional Sherpa-ONNX offline neural TTS (Piper/Kokoro model supplied by the user) with automatic fallback to Android `TextToSpeech`; requests transient audio focus so media ducks during speech.
 - **Notifications & blocklist** — captures allowed notifications through a single `NotificationListenerService`, announces them via TTS with cooldowns, stores metadata-only recent notifications, and blocks apps or specific chats/groups. `RemoteInput` reply hooks are cached in memory for potential future use.
 - **Google Maps navigation** — parses turn-by-turn navigation notifications locally (maneuver, distance, road) and optionally speaks them.
 - **Voice assistant trigger** — long-press **Select** on the handlebar stops current speech and launches the phone's default assistant (Gemini / Google Assistant) via `ACTION_VOICE_COMMAND`, with `ACTION_ASSIST` fallback. No cloud AI, speech recording, or LLM networking is used.
-- **Debug screen** — live BLE/vehicle status, raw hex log, copy/clear log, and simulated handlebar buttons (including hold Select to trigger the assistant).
+- **Material You UI** — edge-to-edge Material 3 design with dynamic system color (clean fallback palette) and bottom navigation tabs: **Ride**, **Blocklist**, and **Settings**.
+- **Developer / BLE Debug screen** — reachable from Settings; contains live BLE diagnostics, scan/connect controls, vehicle info, the raw HEX log with copy/clear, and simulated handlebar buttons (including hold Select to trigger the assistant).
 
 ### Default gesture mapping
 
@@ -25,7 +28,7 @@ CBSync is a standalone Android companion app for the Honda CB350 H'ness LCD clus
 |---|---|---|---|
 | Select | Play / Pause | Next track | Trigger voice assistant |
 | Up | Volume up | Next track | Volume up |
-| Back | Previous track | Play / Pause | Stop announcement |
+| Back | Stop TTS / Mute (stops active speech, otherwise toggles mute) | Play / Pause | Stop announcement |
 | Down | Volume down | Previous track | Toggle mute |
 | Previous (bike) | Previous track | Volume down | Stop announcement |
 | Next (bike) | Next track | Volume up | Toggle mute |
@@ -65,6 +68,7 @@ CBSync requests permissions contextually:
 - **Notification access** (via `NotificationListenerService` user grant in system settings) — required to observe media sessions and read/filter/announce notifications.
 - **Draw over other apps / `SYSTEM_ALERT_WINDOW`** (special access, optional but recommended) — allows CBSync to launch the voice assistant reliably from the background on Android 14/15 (for example, when the phone is in a pocket or the screen is off). Toggle it in CBSync Settings → **Allow background assistant launch**.
 - **Foreground service** (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`) — keeps the BLE connection alive while riding.
+- **Companion device presence** (`REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE`, `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`) — lets Android wake CBSync when the associated `HONDA BTU` bike powers on, including from the background. Associate the bike from Settings → **Dual-Device & Auto-Connect** after pairing once; if unavailable or declined, normal BLE scan/connect is used.
 
 `RECORD_AUDIO` and `READ_CONTACTS` are declared in the manifest only for potential future features and are not requested or used in v1.0.
 

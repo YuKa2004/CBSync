@@ -1,9 +1,13 @@
 package com.cbsync.app.ui
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,17 +19,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,7 +61,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SettingsScreen(service: RideService?) {
+fun SettingsScreen(
+    service: RideService?,
+    onOpenDeveloper: () -> Unit = {},
+) {
     val context = LocalContext.current
 
     if (service == null) {
@@ -71,8 +78,15 @@ fun SettingsScreen(service: RideService?) {
     val settings by service.settingsStore.settings.collectAsState()
     val mediaState by service.mediaBridge.state.collectAsState()
     val ttsStatus by service.ttsEngine.status.collectAsState()
+    val headsetState by service.headsetMonitor.state.collectAsState()
+    val companionState by service.companionManager.state.collectAsState()
+    val lastAddress by service.bleManager.lastAddress.collectAsState()
+    val connectedAddress by service.bleManager.connectedAddress.collectAsState()
     var appsRefresh by remember { mutableStateOf(0) }
     var assistantRefresh by remember { mutableStateOf(0) }
+    var permissionRefresh by remember { mutableStateOf(0) }
+    var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
     val discoveredApps by produceState(
         initialValue = emptyList<MediaAppInfo>(),
         key1 = settings.showAllApps,
@@ -94,13 +108,63 @@ fun SettingsScreen(service: RideService?) {
     ) {
         value = service.assistantTrigger.isAssistantAvailable()
     }
+    val notificationAccess by produceState(
+        initialValue = service.mediaBridge.hasNotificationAccess(),
+        key1 = permissionRefresh,
+    ) {
+        value = service.mediaBridge.hasNotificationAccess()
+    }
+    val missingPermissions = remember(permissionRefresh) {
+        missingRuntimePermissions(context)
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        permissionRefresh++
+        val action = pendingPermissionAction
+        pendingPermissionAction = null
+        if (hasBlePermissions(context)) action?.invoke()
+    }
+
+    val associationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        service.companionManager.onAssociationResult(
+            success = result.resultCode == Activity.RESULT_OK,
+            observe = service.settingsStore.settings.value.autoConnectEnabled,
+        )
+        permissionRefresh++
+    }
+
+    fun requestMissingPermissions() {
+        val missing = missingRuntimePermissions(context)
+        if (missing.isEmpty()) {
+            permissionRefresh++
+        } else {
+            pendingPermissionAction = null
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    fun runWithBlePermissions(action: () -> Unit) {
+        if (hasBlePermissions(context)) {
+            action()
+        } else {
+            pendingPermissionAction = action
+            permissionLauncher.launch(requiredBleRuntimePermissions())
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 service.mediaBridge.refresh()
+                service.headsetMonitor.refresh("resume")
+                service.companionManager.refresh()
                 assistantRefresh++
+                permissionRefresh++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -114,13 +178,12 @@ fun SettingsScreen(service: RideService?) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+        ScreenHeader(
+            title = "Settings",
+            subtitle = "Media, voice, dual-device coexistence and diagnostics",
         )
 
         MediaAppCard(
@@ -133,9 +196,50 @@ fun SettingsScreen(service: RideService?) {
             onRefreshApps = { appsRefresh++ },
         )
 
-        TtsCard(service = service, ttsStatus = ttsStatus)
+        TtsCard(
+            service = service,
+            ttsStatus = ttsStatus,
+            settings = settings,
+            scope = scope,
+        )
 
-        NavigationAnnouncementCard(service = service, settings = settings, scope = scope)
+        DualDeviceCard(
+            service = service,
+            settings = settings,
+            headsetState = headsetState,
+            companionState = companionState,
+            lastAddress = connectedAddress ?: lastAddress,
+            scope = scope,
+            onAssociate = {
+                runWithBlePermissions {
+                    service.companionManager.associateBike(
+                        requestedAddress = connectedAddress ?: lastAddress,
+                        displayName = "HONDA BTU",
+                        observeAfterAssociation = settings.autoConnectEnabled,
+                        onIntentSender = { intentSender ->
+                            associationLauncher.launch(
+                                IntentSenderRequest.Builder(intentSender).build(),
+                            )
+                        },
+                        onAssociated = {
+                            permissionRefresh++
+                        },
+                    )
+                }
+            },
+        )
+
+        PermissionsCard(
+            context = context,
+            service = service,
+            missingRuntimePermissions = missingPermissions,
+            notificationAccess = notificationAccess,
+            overlayGranted = overlayGranted,
+            onRequestMissing = { requestMissingPermissions() },
+            onRefresh = { permissionRefresh++ },
+        )
+
+        GestureMappingCard()
 
         AssistantCard(
             service = service,
@@ -144,8 +248,8 @@ fun SettingsScreen(service: RideService?) {
             onRefresh = { assistantRefresh++ },
         )
 
-        GestureMappingCard()
-        Spacer(Modifier.height(12.dp))
+        DeveloperCard(onClick = onOpenDeveloper)
+        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -159,185 +263,172 @@ private fun MediaAppCard(
     scope: kotlinx.coroutines.CoroutineScope,
     onRefreshApps: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    ElevatedSectionCard(
+        title = "Media App",
+        subtitle = "Choose which player the handlebar media keys control",
+    ) {
+        InfoRow(
+            "Notification access",
+            if (mediaState.hasNotificationAccess) "Granted" else "Not granted",
+        )
+        if (!mediaState.hasNotificationAccess) {
+            Text(
+                text = "Notification access is required to observe active media sessions and control playback. " +
+                    "Preferred App launcher dispatch still works without it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Button(
+                onClick = { openNotificationAccessSettings(context) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Open Notification Access Settings")
+            }
+        }
+        InfoRow("Mode", settings.mediaAppMode.label)
+        InfoRow("Active player", mediaState.activeAppLabel ?: "None")
+        if (!mediaState.title.isNullOrBlank()) {
+            InfoRow(
+                "Track",
+                listOfNotNull(mediaState.title, mediaState.artist)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" — "),
+            )
+        }
+        InfoRow("Playback", if (mediaState.isPlaying) "Playing" else "Paused / idle")
+        InfoRow(
+            "Volume",
+            mediaState.volumePercent?.let { pct ->
+                if (mediaState.isMuted) "$pct% (muted)" else "$pct%"
+            } ?: "—",
+        )
+        InfoRow("Active sessions", mediaState.sessionCount.toString())
+
+        HorizontalDivider()
+
+        ModeOption(
+            title = MediaAppMode.AUTO.label,
+            description = "Controls whichever MediaSession is currently active or most recently used.",
+            selected = settings.mediaAppMode == MediaAppMode.AUTO,
+            onSelect = {
+                scope.launch { service.settingsStore.setMediaAppMode(MediaAppMode.AUTO) }
+            },
+        )
+        ModeOption(
+            title = MediaAppMode.PREFERRED.label,
+            description = "Always targets the selected app; launches/dispatches play if it has no active session.",
+            selected = settings.mediaAppMode == MediaAppMode.PREFERRED,
+            onSelect = {
+                scope.launch { service.settingsStore.setMediaAppMode(MediaAppMode.PREFERRED) }
+            },
+        )
+
+        HorizontalDivider()
+
+        SwitchSettingRow(
+            title = "Show all installed apps",
+            subtitle = "Include modded/patched apps that don't advertise standard media intents.",
+            checked = settings.showAllApps,
+            onCheckedChange = { checked ->
+                scope.launch { service.settingsStore.setShowAllApps(checked) }
+            },
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Media App",
-                style = MaterialTheme.typography.titleMedium,
+                text = "Preferred app",
+                style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            SettingRow(
-                "Notification access",
-                if (mediaState.hasNotificationAccess) "Granted" else "Not granted",
+            Text(
+                text = settings.preferredPackage?.let { pkg ->
+                    "${service.mediaAppSelector.labelFor(pkg)} ($pkg)"
+                } ?: "None selected",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 8.dp),
             )
-            if (!mediaState.hasNotificationAccess) {
-                Text(
-                    text = "Notification access is required to observe active media sessions and control playback. " +
-                        "Preferred App launcher dispatch still works without it.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Button(
-                    onClick = { openNotificationAccessSettings(context) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Open Notification Access Settings")
-                }
-            }
-            SettingRow("Mode", settings.mediaAppMode.label)
-            SettingRow("Active player", mediaState.activeAppLabel ?: "None")
-            if (!mediaState.title.isNullOrBlank()) {
-                SettingRow(
-                    "Track",
-                    listOfNotNull(mediaState.title, mediaState.artist)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" — "),
-                )
-            }
-            SettingRow("Playback", if (mediaState.isPlaying) "Playing" else "Paused / idle")
-            SettingRow(
-                "Volume",
-                mediaState.volumePercent?.let { pct ->
-                    if (mediaState.isMuted) "$pct% (muted)" else "$pct%"
-                } ?: "—",
-            )
-            SettingRow("Active sessions", mediaState.sessionCount.toString())
-
-            HorizontalDivider()
-
-            ModeOption(
-                title = MediaAppMode.AUTO.label,
-                description = "Controls whichever MediaSession is currently active or most recently used.",
-                selected = settings.mediaAppMode == MediaAppMode.AUTO,
-                onSelect = {
-                    scope.launch { service.settingsStore.setMediaAppMode(MediaAppMode.AUTO) }
+        }
+        if (settings.preferredPackage != null) {
+            TextButton(
+                onClick = {
+                    scope.launch { service.settingsStore.setPreferredPackage(null) }
                 },
+            ) {
+                Text("Clear preferred app")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Select preferred app (${discoveredApps.size})",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
             )
-            ModeOption(
-                title = MediaAppMode.PREFERRED.label,
-                description = "Always targets the selected app; launches/dispatches play if it has no active session.",
-                selected = settings.mediaAppMode == MediaAppMode.PREFERRED,
-                onSelect = {
-                    scope.launch { service.settingsStore.setMediaAppMode(MediaAppMode.PREFERRED) }
+            TextButton(onClick = onRefreshApps) { Text("Refresh") }
+        }
+
+        if (discoveredApps.isEmpty()) {
+            Text(
+                text = if (settings.showAllApps) {
+                    "No launchable apps found."
+                } else {
+                    "No standard media apps found. Enable \"Show all installed apps\" to pick any app."
                 },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Show all installed apps", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Include modded/patched apps that don't advertise standard media intents.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = settings.showAllApps,
-                    onCheckedChange = { checked ->
-                        scope.launch { service.settingsStore.setShowAllApps(checked) }
-                    },
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Preferred app:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = settings.preferredPackage?.let { pkg ->
-                        "${service.mediaAppSelector.labelFor(pkg)} ($pkg)"
-                    } ?: "None selected",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 6.dp),
-                )
-            }
-            if (settings.preferredPackage != null) {
-                TextButton(
-                    onClick = {
-                        scope.launch { service.settingsStore.setPreferredPackage(null) }
-                    },
-                ) {
-                    Text("Clear preferred app")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Select preferred app (${discoveredApps.size})",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onRefreshApps) { Text("Refresh") }
-            }
-
-            if (discoveredApps.isEmpty()) {
-                Text(
-                    text = if (settings.showAllApps) {
-                        "No launchable apps found."
-                    } else {
-                        "No standard media apps found. Enable \"Show all installed apps\" to pick any app."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp),
-                ) {
-                    items(discoveredApps, key = { it.packageName }) { app ->
-                        val selected = settings.preferredPackage == app.packageName
-                        val tags = buildList {
-                            if (app.hasMediaBrowser) add("MediaBrowserService")
-                            if (app.hasMediaButton) add("MediaButton")
-                            if (!app.isMediaApp && app.isLauncher) add("App")
-                        }.joinToString(" · ")
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    scope.launch {
-                                        service.settingsStore.setPreferredPackage(app.packageName)
-                                    }
+                discoveredApps.forEach { app ->
+                    val selected = settings.preferredPackage == app.packageName
+                    val tags = buildList {
+                        if (app.hasMediaBrowser) add("MediaBrowserService")
+                        if (app.hasMediaButton) add("MediaButton")
+                        if (!app.isMediaApp && app.isLauncher) add("App")
+                    }.joinToString(" · ")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                scope.launch {
+                                    service.settingsStore.setPreferredPackage(app.packageName)
                                 }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = selected,
-                                onClick = {
-                                    scope.launch {
-                                        service.settingsStore.setPreferredPackage(app.packageName)
-                                    }
-                                },
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(app.label, style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = listOf(app.packageName, tags)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString("  "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
                             }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = {
+                                scope.launch {
+                                    service.settingsStore.setPreferredPackage(app.packageName)
+                                }
+                            },
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(app.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = listOf(app.packageName, tags)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("  "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -357,128 +448,358 @@ private fun ModeOption(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onSelect)
-            .padding(vertical = 2.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = onSelect)
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(description, style = MaterialTheme.typography.bodySmall)
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
 
 @Composable
-private fun TtsCard(service: RideService, ttsStatus: com.cbsync.app.media.TtsStatus) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text = "TTS Engine",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            SettingRow("Engine", ttsStatus.backend.label)
-            SettingRow(
-                "Voice model",
-                when {
-                    ttsStatus.modelInstalled ->
-                        "Installed (${ttsStatus.modelType ?: "ONNX"})"
-                    else -> "Not installed — Android TTS fallback"
-                },
-            )
-            ttsStatus.modelDir?.let { SettingRow("Model folder", it) }
-            SettingRow(
-                "Sherpa-ONNX runtime",
-                if (ttsStatus.sherpaLibraryAvailable) "Available" else "Not bundled",
-            )
-            SettingRow(
-                "Android TextToSpeech",
-                if (ttsStatus.androidTtsReady) "Ready" else "Initializing / unavailable",
-            )
-            SettingRow("Speaking", if (ttsStatus.speaking) "Yes" else "No")
-            ttsStatus.lastError?.let { error ->
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            HorizontalDivider()
-            Text(
-                text = "Place a Piper/Kokoro sherpa-onnx model folder containing model.onnx and " +
-                    "tokens.txt (plus espeak-ng-data/ or voices.bin) in:",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                text = ttsStatus.searchDirs.firstOrNull() ?: "",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = {
-                        service.ttsEngine.speak(
-                            "This is a CBSync test announcement. Media controls are ready.",
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Speak Test Announcement")
-                }
-                OutlinedButton(
-                    onClick = { service.ttsEngine.stop() },
-                ) {
-                    Text("Stop")
-                }
-            }
-            TextButton(onClick = { service.ttsEngine.refreshModelStatus() }) {
-                Text("Refresh Model Status")
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavigationAnnouncementCard(
+private fun TtsCard(
     service: RideService,
+    ttsStatus: com.cbsync.app.media.TtsStatus,
     settings: com.cbsync.app.data.AppSettings,
     scope: kotlinx.coroutines.CoroutineScope,
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    ElevatedSectionCard(
+        title = "TTS Voice",
+        subtitle = "Prefer a connected headset; speech uses navigation-guidance audio focus and never forces HFP SCO",
+    ) {
+        InfoRow("Engine", ttsStatus.backend.label)
+        InfoRow(
+            "Voice model",
+            when {
+                ttsStatus.modelInstalled -> "Installed (${ttsStatus.modelType ?: "ONNX"})"
+                else -> "Not installed — Android TTS fallback"
+            },
+        )
+        ttsStatus.modelDir?.let { InfoRow("Model folder", it) }
+        InfoRow(
+            "Sherpa-ONNX runtime",
+            if (ttsStatus.sherpaLibraryAvailable) "Available" else "Not bundled",
+        )
+        InfoRow(
+            "Android TextToSpeech",
+            if (ttsStatus.androidTtsReady) "Ready" else "Initializing / unavailable",
+        )
+        InfoRow("Speaking", if (ttsStatus.speaking) "Yes" else "No")
+        ttsStatus.lastError?.let { error ->
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        HorizontalDivider()
+
+        SwitchSettingRow(
+            title = "Spoken alerts",
+            subtitle = "Announce incoming messages and alerts via TTS",
+            checked = settings.spokenAlertsEnabled,
+            onCheckedChange = { checked ->
+                scope.launch { service.settingsStore.setSpokenAlertsEnabled(checked) }
+            },
+        )
+        SwitchSettingRow(
+            title = "Speak Google Maps directions",
+            subtitle = "Announce parsed turn-by-turn prompts",
+            checked = settings.spokenNavigationEnabled,
+            onCheckedChange = { checked ->
+                scope.launch { service.settingsStore.setSpokenNavigationEnabled(checked) }
+            },
+        )
+
+        HorizontalDivider()
+        Text(
+            text = "Place a Piper/Kokoro sherpa-onnx model folder containing model.onnx and " +
+                "tokens.txt (plus espeak-ng-data/ or voices.bin) in:",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = ttsStatus.searchDirs.firstOrNull() ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    service.ttsEngine.speak(
+                        "This is a CBSync test announcement. Media controls are ready.",
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Speak Test")
+            }
+            OutlinedButton(
+                onClick = { service.ttsEngine.stop() },
+            ) {
+                Text("Stop")
+            }
+        }
+        TextButton(onClick = { service.ttsEngine.refreshModelStatus() }) {
+            Text("Refresh Model Status")
+        }
+    }
+}
+
+@Composable
+private fun DualDeviceCard(
+    service: RideService,
+    settings: com.cbsync.app.data.AppSettings,
+    headsetState: com.cbsync.app.media.HeadsetState,
+    companionState: com.cbsync.app.companion.CompanionState,
+    lastAddress: String?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onAssociate: () -> Unit,
+) {
+    val timeoutOptions = listOf(30, 60, 120, 300)
+    ElevatedSectionCard(
+        title = "Dual-Device & Auto-Connect",
+        subtitle = "Bike + Bluetooth headset coexistence and zero-drain wake-up",
+    ) {
+        InfoRow(
+            "Headset",
+            if (headsetState.connected) {
+                headsetState.deviceName ?: "Connected"
+            } else {
+                "Not connected"
+            },
+        )
+
+        SwitchSettingRow(
+            title = "Speak alerts only when headset connected",
+            subtitle = "Default ON — skip message and navigation TTS without a headset/headphone",
+            checked = settings.speakAlertsOnlyWithHeadset,
+            onCheckedChange = { checked ->
+                scope.launch { service.settingsStore.setSpeakAlertsOnlyWithHeadset(checked) }
+            },
+        )
+        SwitchSettingRow(
+            title = "Auto-resume music when Bike + Headset connect",
+            subtitle = "Default OFF — start playback when both links are ready",
+            checked = settings.autoResumeMusicOnConnect,
+            onCheckedChange = { checked ->
+                scope.launch { service.settingsStore.setAutoResumeMusicOnConnect(checked) }
+            },
+        )
+
+        HorizontalDivider()
+
+        SwitchSettingRow(
+            title = "Auto-Connect (background wake-up)",
+            subtitle = "Uses Android CompanionDeviceManager to wake CBSync when HONDA BTU powers on",
+            checked = settings.autoConnectEnabled,
+            onCheckedChange = { checked ->
+                scope.launch {
+                    service.settingsStore.setAutoConnectEnabled(checked)
+                    if (checked) service.connectSavedBike()
+                }
+            },
+        )
+
+        val associatedAddress = lastAddress?.takeIf { companionState.isAssociated(it) }
+            ?: companionState.associations.firstOrNull()?.address
+        InfoRow(
+            "Companion association",
+            when {
+                !companionState.available -> "Unavailable — BLE scan/connect fallback"
+                associatedAddress != null ->
+                    "Associated (${associatedAddress.uppercase()})"
+                else -> "Not associated — BLE scan/connect fallback"
+            },
+        )
+        Text(
+            text = "If CompanionDeviceManager is unavailable or association is declined, " +
+                "CBSync falls back to normal BLE scan/connect. You can associate again after " +
+                "pairing the bike once.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = onAssociate,
+            enabled = companionState.available,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "Navigation & Alerts",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                if (associatedAddress != null) {
+                    "Update Association for Background Wake-Up"
+                } else {
+                    "Associate Bike for Background Wake-Up"
+                },
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Speak Google Maps directions", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Announce parsed turn-by-turn prompts via TTS in addition to the Debug log.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = settings.spokenNavigationEnabled,
-                    onCheckedChange = { checked ->
-                        scope.launch {
-                            service.settingsStore.setSpokenNavigationEnabled(checked)
-                        }
+        }
+
+        HorizontalDivider()
+
+        Text(
+            text = "Auto-sleep when disconnected",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "Stops RideService after this long without a bike connection instead of retrying indefinitely.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            timeoutOptions.forEach { seconds ->
+                FilterChip(
+                    selected = settings.autoSleepTimeoutSec == seconds,
+                    onClick = {
+                        scope.launch { service.settingsStore.setAutoSleepTimeoutSec(seconds) }
+                    },
+                    label = {
+                        Text(if (seconds >= 60) "${seconds / 60} min" else "${seconds}s")
                     },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsCard(
+    context: Context,
+    service: RideService,
+    missingRuntimePermissions: List<String>,
+    notificationAccess: Boolean,
+    overlayGranted: Boolean,
+    onRequestMissing: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val bleGranted = hasBlePermissions(context)
+    val locationGranted = hasLocationPermission(context)
+    val notificationsGranted = hasPostNotificationsPermission(context)
+    val missingCount = listOf(
+        !bleGranted,
+        !locationGranted,
+        !notificationsGranted,
+        !notificationAccess,
+    ).count { it }
+
+    ElevatedSectionCard(
+        title = "Permissions Health Check",
+        subtitle = if (missingCount == 0) {
+            "All essential permissions granted"
+        } else {
+            "$missingCount essential permission${if (missingCount == 1) "" else "s"} missing"
+        },
+    ) {
+        PermissionHealthRow(
+            title = "Nearby devices (Bluetooth)",
+            granted = bleGranted,
+            detail = "Scan, connect and communicate with HONDA BTU",
+            actionLabel = if (missingRuntimePermissions.isNotEmpty()) "Grant" else null,
+            onAction = onRequestMissing,
+        )
+        PermissionHealthRow(
+            title = "Location",
+            granted = locationGranted,
+            detail = "BLE scan fallback visibility",
+            actionLabel = if (missingRuntimePermissions.isNotEmpty()) "Grant" else null,
+            onAction = onRequestMissing,
+        )
+        PermissionHealthRow(
+            title = "Notifications",
+            granted = notificationsGranted,
+            detail = "Foreground ride-service notification",
+            actionLabel = if (missingRuntimePermissions.isNotEmpty()) "Grant" else null,
+            onAction = onRequestMissing,
+        )
+        PermissionHealthRow(
+            title = "Notification access",
+            granted = notificationAccess,
+            detail = "Notification filtering, Maps navigation and media sessions",
+            actionLabel = "Open",
+            onAction = { openNotificationAccessSettings(context) },
+        )
+        PermissionHealthRow(
+            title = "Background assistant launch",
+            granted = overlayGranted,
+            detail = "Draw over other apps (Android 14/15 reliability)",
+            actionLabel = "Open",
+            onAction = { service.assistantTrigger.openOverlaySettings() },
+        )
+
+        if (missingRuntimePermissions.isNotEmpty()) {
+            Button(
+                onClick = onRequestMissing,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Grant Missing Runtime Permissions")
+            }
+        } else {
+            TextButton(
+                onClick = onRefresh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Refresh Permission Status")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionHealthRow(
+    title: String,
+    granted: Boolean,
+    detail: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            StatusPill(
+                text = if (granted) "OK" else "Missing",
+                containerColor = if (granted) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.errorContainer
+                },
+                contentColor = if (granted) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onErrorContainer
+                },
+            )
+            if (!granted && actionLabel != null && onAction != null) {
+                TextButton(onClick = onAction) {
+                    Text(actionLabel)
+                }
             }
         }
     }
@@ -491,78 +812,70 @@ private fun AssistantCard(
     assistantAvailable: Boolean,
     onRefresh: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    ElevatedSectionCard(
+        title = "Voice Assistant",
+        subtitle = "Long-press Select on the handlebar",
+    ) {
+        InfoRow(
+            "Background assistant launch",
+            if (overlayGranted) "Allowed (Draw over other apps)" else "Not allowed",
+        )
+        InfoRow(
+            "Default voice assistant",
+            if (assistantAvailable) "Available" else "No handler found",
+        )
+        Text(
+            text = "Long-press Select on the handlebar (or hold Simulated Select on the " +
+                "Developer / BLE Debug screen) stops current speech and opens the phone's default " +
+                "assistant via ACTION_VOICE_COMMAND, falling back to ACTION_ASSIST. On Android " +
+                "14/15, allow \"Draw over other apps\" so launching works while the phone is " +
+                "locked or in a pocket.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(
+            onClick = { service.assistantTrigger.trigger() },
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(
-                text = "Voice Assistant",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            SettingRow(
-                "Background assistant launch",
-                if (overlayGranted) "Allowed (Draw over other apps)" else "Not allowed",
-            )
-            SettingRow(
-                "Default voice assistant",
-                if (assistantAvailable) "Available" else "No handler found",
-            )
-            Text(
-                text = "Long-press Select on the handlebar (or hold Simulated Select on the Debug " +
-                    "screen) stops current speech and opens the phone's default assistant via " +
-                    "ACTION_VOICE_COMMAND, falling back to ACTION_ASSIST. On Android 14/15, " +
-                    "allow \"Draw over other apps\" so launching works while the phone is " +
-                    "locked or in a pocket.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Button(
-                onClick = { service.assistantTrigger.trigger() },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Test Voice Assistant")
-            }
-            OutlinedButton(
-                onClick = { service.assistantTrigger.openOverlaySettings() },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Allow background assistant launch")
-            }
-            TextButton(onClick = onRefresh) {
-                Text("Refresh Voice Assistant Status")
-            }
+            Text("Test Voice Assistant")
+        }
+        OutlinedButton(
+            onClick = { service.assistantTrigger.openOverlaySettings() },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Allow background assistant launch")
+        }
+        TextButton(onClick = onRefresh) {
+            Text("Refresh Voice Assistant Status")
         }
     }
 }
 
 @Composable
 private fun GestureMappingCard() {
-    Card(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = "Current Gesture Mapping",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "Short press / double tap / long press",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            HorizontalDivider()
-            GestureMapping.rows.forEach { row ->
-                Column(Modifier.padding(vertical = 2.dp)) {
+    ElevatedSectionCard(
+        title = "Gesture Mapping",
+        subtitle = "Short press / double tap / long press · 250 ms double-tap window; buttons without a double-tap action fire immediately",
+    ) {
+        GestureMapping.rows.forEach { row ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         text = row.control,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Short: ${row.short.description}\nDouble: ${row.double.description}\nLong: ${row.long.description}",
+                        text = "Short: ${row.short.description} · Double: ${row.double.description} · Long: ${row.long.description}",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -571,20 +884,43 @@ private fun GestureMappingCard() {
 }
 
 @Composable
-internal fun SettingRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth()) {
-        Text(
-            text = "$label:",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(0.42f),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(0.58f),
-        )
+private fun DeveloperCard(onClick: () -> Unit) {
+    ElevatedCard(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Developer / BLE Debug",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Raw HEX log, simulated handlebar buttons, vehicle info, scan/connect controls",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = "Open",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
+}
+
+@Composable
+internal fun SettingRow(label: String, value: String) {
+    InfoRow(label, value, labelWeight = 0.42f)
 }
 
 internal fun openNotificationAccessSettings(context: Context) {
