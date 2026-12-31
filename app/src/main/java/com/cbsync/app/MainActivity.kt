@@ -10,13 +10,29 @@ import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.cbsync.app.service.RideService
 import com.cbsync.app.ui.DebugScreen
+import com.cbsync.app.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
     private var service by mutableStateOf<RideService?>(null)
@@ -44,7 +60,55 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                DebugScreen(service = service)
+                var tab by rememberSaveable { mutableStateOf(0) }
+                Surface(Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (tab == 0) {
+                                Button(
+                                    onClick = { tab = 0 },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Debug") }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { tab = 0 },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Debug") }
+                            }
+                            if (tab == 1) {
+                                Button(
+                                    onClick = { tab = 1 },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Settings") }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { tab = 1 },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Settings") }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            if (tab == 0) {
+                                DebugScreen(service = service)
+                            } else {
+                                SettingsScreen(service = service)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

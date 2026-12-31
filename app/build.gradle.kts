@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -39,7 +41,39 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
+}
+
+val sherpaOnnxVersion = "2.0.4"
+val sherpaOnnxAar = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaOnnxVersion.aar")
+
+val downloadSherpaOnnx by tasks.registering {
+    description = "Downloads the Sherpa-ONNX Android runtime AAR if it is missing"
+    group = "dependencies"
+    val aarFile = sherpaOnnxAar.asFile
+    outputs.file(aarFile)
+    onlyIf { !aarFile.exists() }
+    doLast {
+        aarFile.parentFile.mkdirs()
+        val tempFile = File(aarFile.parentFile, "${aarFile.name}.part")
+        val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/" +
+            "v$sherpaOnnxVersion/sherpa-onnx-$sherpaOnnxVersion.aar"
+        logger.lifecycle("Downloading $url -> ${aarFile.absolutePath}")
+        URI(url).toURL().openStream().use { input ->
+            tempFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        if (!tempFile.renameTo(aarFile)) {
+            tempFile.copyTo(aarFile, overwrite = true)
+            tempFile.delete()
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(downloadSherpaOnnx)
 }
 
 dependencies {
@@ -53,5 +87,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Sherpa-ONNX offline TTS runtime (download task above fetches it if missing;
+    // voice model weights are supplied by the user in app files and never bundled)
+    implementation(files(sherpaOnnxAar))
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

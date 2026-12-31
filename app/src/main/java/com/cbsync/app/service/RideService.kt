@@ -18,7 +18,13 @@ import com.cbsync.app.ble.BleState
 import com.cbsync.app.ble.DebugLog
 import com.cbsync.app.ble.VehicleInfoRepository
 import com.cbsync.app.data.SecureStore
+import com.cbsync.app.data.SettingsStore
 import com.cbsync.app.input.ButtonRouter
+import com.cbsync.app.input.GestureAction
+import com.cbsync.app.input.GestureMapping
+import com.cbsync.app.media.MediaAppSelector
+import com.cbsync.app.media.MediaBridge
+import com.cbsync.app.media.TtsEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +48,14 @@ class RideService : Service() {
     lateinit var bleManager: BleManager
         private set
     lateinit var buttonRouter: ButtonRouter
+        private set
+    lateinit var settingsStore: SettingsStore
+        private set
+    lateinit var mediaAppSelector: MediaAppSelector
+        private set
+    lateinit var mediaBridge: MediaBridge
+        private set
+    lateinit var ttsEngine: TtsEngine
         private set
 
     val phoneMode: StateFlow<com.cbsync.app.ble.PhoneMode>
@@ -70,6 +84,16 @@ class RideService : Service() {
             vehicleInfoRepository = vehicleInfoRepository,
         )
         buttonRouter = ButtonRouter(serviceScope)
+        settingsStore = SettingsStore(applicationContext, serviceScope)
+        mediaAppSelector = MediaAppSelector(applicationContext)
+        ttsEngine = TtsEngine(applicationContext, log, serviceScope)
+        mediaBridge = MediaBridge(
+            context = applicationContext,
+            settingsStore = settingsStore,
+            appSelector = mediaAppSelector,
+            log = log,
+            scope = serviceScope,
+        )
 
         serviceScope.launch {
             bleManager.rawButtons.collect { event ->
@@ -82,6 +106,22 @@ class RideService : Service() {
                     "BUTTON",
                     "${event.button.displayName} ${event.gesture.label} (raw=0x%02X)".format(event.rawOpcode),
                 )
+                val action = GestureMapping.actionFor(event.button, event.gesture)
+                when (action) {
+                    GestureAction.PLAY_PAUSE -> mediaBridge.togglePlayPause()
+                    GestureAction.NEXT_TRACK -> mediaBridge.nextTrack()
+                    GestureAction.PREVIOUS_TRACK -> mediaBridge.previousTrack()
+                    GestureAction.VOLUME_UP -> mediaBridge.volumeUp()
+                    GestureAction.VOLUME_DOWN -> mediaBridge.volumeDown()
+                    GestureAction.VOLUME_MUTE -> mediaBridge.toggleMute()
+                    GestureAction.SPEAK_TEST ->
+                        ttsEngine.speak("This is a CBSync test announcement. Media controls are ready.")
+                    GestureAction.STOP_ANNOUNCEMENT -> ttsEngine.stop()
+                    GestureAction.NONE -> Unit
+                }
+                if (action != GestureAction.NONE) {
+                    log.add("INPUT", action.description)
+                }
             }
         }
         serviceScope.launch {
@@ -101,6 +141,8 @@ class RideService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        mediaBridge.close()
+        ttsEngine.shutdown()
         bleManager.close()
         buttonRouter.reset()
         serviceScope.cancel()

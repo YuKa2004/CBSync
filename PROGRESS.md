@@ -97,3 +97,49 @@ Exact tasks:
 - Per `ARCHITECTURE.md`: flesh out `RideService` state machine/event bus, full ButtonRouter focus stack, `MediaBridge`/`MediaAppSelector`, `TtsEngine` with ducking, and verified display-indicator updates.
 - If a live bike is available, first capture `btsnoop_hci.log` and verify Session 2 end-to-end (pairing, validation, assignments, buttons decoded, vehicle info) before adding media/TTS.
 - Wait for user confirmation of Session 2 build/behavior before staging/committing; do not push automatically.
+
+---
+
+## Session 3 — MediaBridge + TtsEngine + Settings UI + simulated handlebar buttons (BUILT, pending device verification)
+
+Scope kept to Module 3 (`MediaBridge` + `TtsEngine`), its Settings UI, and debug simulated handlebar test buttons. NotificationListener, Blocklist, and Voice AI were intentionally **not** implemented.
+
+### Built
+- **`data/SettingsStore.kt`**: plain DataStore preferences (`media_app_mode`, `preferred_media_package`, `media_show_all_apps`) exposed as `StateFlow<AppSettings>`.
+- **`media/MediaAppSelector.kt`**: dynamic media app discovery via `PackageManager.queryIntentServices` for `MediaBrowserService.SERVICE_INTERFACE`, `queryBroadcastReceivers` for `ACTION_MEDIA_BUTTON`, and optional launcher query when "Show all installed apps" is enabled (so modded apps like YouTube Music Morphe appear). Manifest `<queries>` added for all three intents.
+- **`media/MediaBridge.kt`**:
+  - Uses `MediaSessionManager` + `MediaController` callback tracking with `StateFlow<MediaState>` (active app/track/playback/volume/session count).
+  - **Auto (Active Player)** mode: prefers the playing session, then most-recent/last-active package.
+  - **Preferred App** mode: selects the controller for the chosen package; if no active session, dispatches `ACTION_MEDIA_BUTTON` play/next/previous broadcast key to that package, and launches its launch intent when it has no media button receiver (explicit play broadcast when it does). Auto mode falls back to last active, then configured preferred package.
+  - Transport controls: play/pause, next, previous; volume up/down/mute via `AudioManager.STREAM_MUSIC`.
+  - Notification-access check via `Settings.Secure` enabled listeners. `service/MediaSessionAccessService.kt` is an **empty** `NotificationListenerService` permission anchor solely required by `MediaSessionManager.getActiveSessions()`; it contains no notification handling (Session 4).
+  - Settings UI prompts to open Android notification-listener access with detail-screen intent and list fallback.
+- **`media/TtsEngine.kt`**:
+  - Sherpa-ONNX offline TTS integration via reflection against official runtime API; discovers Piper/VITS (`model.onnx` + `tokens.txt` [+ `espeak-ng-data`, `lexicon.txt`]) and Kokoro (`voices.bin`) model folders from `Context.getExternalFilesDir("tts")` and `filesDir/tts`. Model weights are **not** bundled in the repo.
+  - Official runtime AAR fetched to `app/libs/sherpa-onnx-2.0.4.aar` (~56 MB, runtime/JNI only; no model weights). The AAR is gitignored (`app/libs/*.aar`) and a Gradle task `downloadSherpaOnnx` wired before `preBuild` downloads it from the official GitHub release URL if missing, so fresh clones build cleanly (`useLegacyPackaging = true` keeps debug APK ~86 MB). Reflection API verified against AAR `javap` signatures (`OfflineTtsConfig`, `OfflineTtsModelConfig`, VITS/Kokoro configs, `OfflineTts(AssetManager, Config)`, `generate(String, int, float)`, `GeneratedAudio.getSamples/getSampleRate`).
+  - In-app `StateFlow<TtsStatus>` reports backend, model installed/type/folder, Sherpa runtime availability, Android TTS readiness, speaking state, and last error.
+  - Automatic fallback to Android `TextToSpeech` when no ONNX model is installed or Sherpa init/playback fails.
+  - Requests `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` through `AudioFocusRequest` with speech `AudioAttributes`, plays generated PCM via `AudioTrack` or Android TTS, and releases audio focus on completion/cancel/stop.
+- **`input/GestureMapping.kt`**: maps `ButtonRouter` gestures to `GestureAction` and exposes the same rows displayed in Settings:
+  - Select: short play/pause; double next; long speak test announcement
+  - Up: short volume up; double next; long volume up
+  - Back: short previous; double play/pause; long stop announcement
+  - Down: short volume down; double previous; long toggle mute
+  - Bike Previous/Next/Volume-Mute mapped as documented in Settings; Menu/Mode bytes remain no-op for now.
+- **`service/RideService.kt`**: owns `SettingsStore`, `MediaAppSelector`, `MediaBridge`, `TtsEngine`; collects `ButtonRouter.events`, logs gesture + action, routes actions to media/TTS; closes/shuts down on destroy.
+- **Compose UI**:
+  - `MainActivity.kt` adds Debug / Settings tabs.
+  - `ui/SettingsScreen.kt`: Media App card (access status + prompt, mode radios, active player/track/volume, "Show all installed apps" toggle, app list with package + source tags, refresh), TTS card (status indicator, model search path guidance, **Speak Test Announcement**, Stop, Refresh Model Status), and Current Gesture Mapping card.
+  - `ui/DebugScreen.kt`: 4 simulated handlebar buttons (`Up`, `Down`, `Back`, `Select`) using real press/hold pointer handling: quick tap -> single raw opcode, two taps -> double, hold -> repeated raw opcodes triggering `LONG_PRESS`; they call `service.buttonRouter.onRawOpcode()` directly.
+
+### Verified
+- `./gradlew clean assembleDebug` after deleting `app/libs/sherpa-onnx-2.0.4.aar` — **BUILD SUCCESSFUL** (JDK 17); `downloadSherpaOnnx` fetched the AAR from the official v2.0.4 GitHub release URL, confirming fresh-clone builds work.
+- APK produced: `app/build/outputs/apk/debug/app-debug.apk` (~86 MB, includes Sherpa-ONNX native runtimes).
+- `app/libs/*.aar` ignored by git; no `.apk`, `.aar`, `.log`, `local.properties`, or `roadsync-src/` files committed.
+
+### Not yet verified / known notes
+- No Android device/emulator available in this environment: MediaSession control, notification-access prompt, TTS audio focus/ducking, and simulated handlebar gestures are **not runtime-tested**.
+- No ONNX voice model installed in the workspace/device, so Sherpa playback path is not exercised; default runtime path is the Android `TextToSpeech` fallback. To test Sherpa, place a Piper/Kokoro model folder under `Android/data/com.cbsync.app/files/tts/` (or app internal `files/tts/`) and press "Refresh Model Status".
+- `MediaSessionAccessService` exists only as the enabled-listener component required for `getActiveSessions`; Session 4 should extend/replace it with real notification handling.
+- `RideService` broader state machine/event bus, verified display-indicator BLE packets, Notifications/Blocklist/Maps, and Voice AI remain for later sessions.
+- No files staged/committed; no push.

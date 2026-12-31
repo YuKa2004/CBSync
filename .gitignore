@@ -15,3 +15,6 @@ local.properties
 *.keystore
 *.jks
 .env
+
+# Large runtime dependency downloaded on demand (see app/build.gradle.kts)
+app/libs/*.aar

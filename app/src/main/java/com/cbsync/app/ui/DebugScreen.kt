@@ -22,12 +22,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,6 +48,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,11 +64,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.cbsync.app.ble.BleState
+import com.cbsync.app.ble.FrameCodec.ButtonCode
 import com.cbsync.app.ble.PhoneMode
 import com.cbsync.app.ble.ScannedDevice
 import com.cbsync.app.ble.VehicleInfo
 import com.cbsync.app.service.RideService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private fun requiredPermissions(): Array<String> {
     val list = mutableListOf(
@@ -166,7 +175,6 @@ fun DebugScreen(service: RideService?) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .systemBarsPadding()
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -247,6 +255,8 @@ fun DebugScreen(service: RideService?) {
 
         VehicleInfoCard(vehicleInfo)
 
+        SimulatedButtonsCard(onRawOpcode = { raw -> service.buttonRouter.onRawOpcode(raw) })
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -279,6 +289,99 @@ fun DebugScreen(service: RideService?) {
         LogList(
             entries = logEntries,
             modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SimulatedButtonsCard(onRawOpcode: (Int) -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "Simulated handlebar buttons (tap / double-tap / hold)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SimulatedButton(
+                    label = "Up",
+                    button = ButtonCode.VOLUME_UP,
+                    onRawOpcode = onRawOpcode,
+                    modifier = Modifier.weight(1f),
+                )
+                SimulatedButton(
+                    label = "Down",
+                    button = ButtonCode.VOLUME_DOWN,
+                    onRawOpcode = onRawOpcode,
+                    modifier = Modifier.weight(1f),
+                )
+                SimulatedButton(
+                    label = "Back",
+                    button = ButtonCode.BACK,
+                    onRawOpcode = onRawOpcode,
+                    modifier = Modifier.weight(1f),
+                )
+                SimulatedButton(
+                    label = "Select",
+                    button = ButtonCode.SELECT,
+                    onRawOpcode = onRawOpcode,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimulatedButton(
+    label: String,
+    button: ButtonCode,
+    onRawOpcode: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (pressed) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.secondaryContainer,
+            )
+            .pointerInput(button) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    onRawOpcode(button.raw)
+                    val holdRepeats: Job = scope.launch {
+                        repeat(2) {
+                            delay(110L)
+                            onRawOpcode(button.raw)
+                        }
+                    }
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        holdRepeats.cancel()
+                        pressed = false
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            color = if (pressed) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSecondaryContainer,
         )
     }
 }
