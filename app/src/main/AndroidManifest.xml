@@ -25,11 +25,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Declared for later sessions; requested only when those features are enabled -->
+    <!-- Special permission for reliable background voice-assistant launch (Android 14/15) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Declared for future features; requested only when those features are enabled -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
-    <!-- Package visibility for Session 3 media app discovery -->
+    <!-- Package visibility for media app discovery and default voice assistant resolution -->
     <queries>
         <intent>
             <action android:name="android.media.browse.MediaBrowserService" />
@@ -40,6 +43,12 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VOICE_COMMAND" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.ASSIST" />
         </intent>
     </queries>
 

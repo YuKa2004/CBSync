@@ -255,6 +255,8 @@ fun DebugScreen(service: RideService?) {
 
         VehicleInfoCard(vehicleInfo)
 
+        // Holding the simulated Select button emits repeated SELECT opcodes, which the
+        // ButtonRouter resolves to LONG_PRESS -> AssistantTrigger (same as real handlebar).
         SimulatedButtonsCard(onRawOpcode = { raw -> service.buttonRouter.onRawOpcode(raw) })
 
         Row(

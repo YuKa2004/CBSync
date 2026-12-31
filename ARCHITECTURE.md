@@ -1,6 +1,6 @@
 # CBSync Architecture
 
-CBSync is a standalone Android companion app for the Honda CB350 H'ness LCD cluster, implementing a cleaned-room subset of the verified Honda RoadSync BLE protocol plus local media/notification/voice automation. No Honda proprietary code, strings, assets, or firmware/DFU behavior are copied.
+CBSync is a standalone Android companion app for the Honda CB350 H'ness LCD cluster, implementing a cleaned-room subset of the verified Honda RoadSync BLE protocol plus local media/notification automation and a native voice-assistant trigger. No Honda proprietary code, strings, assets, or firmware/DFU behavior are copied.
 
 Target build plan: 5 sessions, each producing a runnable milestone. Session 1 is research/specification only (no app code). Sessions 2–5 build the app incrementally.
 
@@ -31,14 +31,15 @@ Single Android app with one persistent **`RideService`** (foreground service, `c
           └──────┬───────┘ └───┬────┘ └───┬───┘ └─────┬─────┘
                  │             │          │           │
                  │        ┌────▼──────────▼───────────▼─────┐
-                 │        │ 5 Voice AI Module               │
-                 │        │ PTT → AudioRecorder →          │
-                 │        │ LocalParser → AiClient →       │
-                 │        │ ToolExecutor                    │
+                 │        │ 5 Assistant module              │
+                 │        │ AssistantTrigger → stop TTS →   │
+                 │        │ ACTION_VOICE_COMMAND /          │
+                 │        │ ACTION_ASSIST fallback          │
                  │        └─────────────────────────────────┘
          ┌───────▼─────────────────────────────────────────┐
-         │ Data layer: Encrypted DataStore (API keys, bike │
-         │ AES key), Room (settings, logs, notif metadata) │
+         │ Data layer: Encrypted DataStore (bike AES key), │
+         │ Room (blocklist, recent notification metadata), │
+         │ preferences DataStore (settings), DebugLog      │
          └─────────────────────────────────────────────────┘
 ```
 
@@ -48,7 +49,7 @@ Module boundaries:
 - Input is the only module that translates physical bike buttons into user intents/gestures.
 - Media owns audio focus, media transport controls, and all TTS playback.
 - Notifications owns notification-listener access, filtering/blocking, and Google Maps parsing.
-- Voice AI owns microphone capture, speech-to-text, intent/tool calling, and local contact resolution. It never sends contact lists or message bodies to an LLM.
+- Assistant owns only launching the phone's default voice assistant (with TTS yield and Android 14/15 background-launch permission checks). It performs no speech recognition, cloud calls, or message sending; notification `RemoteInput` reply hooks remain cached for possible future use.
 
 ---
 
@@ -72,7 +73,7 @@ Responsibilities:
   - `PREVIOUS`/`NEXT`: media track control (or list navigation when a popup/menu is active).
   - `BACK`: back/cancel/dismiss popup; exits menus.
   - `SELECT` short: context-dependent confirm / play-pause / open notification / media action.
-  - `SELECT` long-press: push-to-talk for Voice AI (start recording on press, stop/send on release), with configurable debounce.
+  - `SELECT` long-press: trigger the phone's default voice assistant via `AssistantTrigger` (stop current TTS, then launch `ACTION_VOICE_COMMAND` / `ACTION_ASSIST`).
   - `VOLUME_UP`/`VOLUME_DOWN`/`VOLUME_MUTE`: system/media volume or bike volume assignment as appropriate.
   - `MENU`: open/close phone menu or notification list.
   - `MODE_SAB`/`MODE_HU`: switch phone/scooter mode and update UI.
@@ -90,7 +91,7 @@ Responsibilities:
   - Primary: Sherpa-ONNX (Kokoro/Piper) on-device model bundled or downloaded; streams audio, supports interrupt/cancel.
   - Fallback: Android `TextToSpeech`.
   - Handles audio focus request/abandon and **ducking** of active media during announcements (duck on start, restore on completion/cancel), configurable volume/rate.
-- `CallStateBridge` (lightweight): observes call state/audio mode where available for ducking and call indicators; no telephony dialing unless explicitly requested via Voice AI tool.
+- `CallStateBridge` (lightweight): observes call state/audio mode where available for ducking and call indicators; no telephony dialing.
 
 ### 2.4 Notifications module (`notifications/`)
 
@@ -100,33 +101,31 @@ Responsibilities:
 - `NotificationRouter`/`RecentNotificationPicker`: decides which notifications are shown/sent to the bike and TTS; user can pick a recent notification from the phone UI to reply/mark or add its chat to the blocklist. Deduplicates updates to the same notification key.
 - `MapsParser`: parses Google Maps navigation notifications (and optionally navigation state) into maneuver text/distance/ETA/turn icon hints; emits normalized navigation events to BLE display builder and TTS. Only local parsing of notification content; no cloud keys required.
 
-### 2.5 Voice AI module (`voice/`)
+### 2.5 Assistant module (`assistant/`)
 
 Responsibilities:
-- `AudioRecorder`: microphone push-to-talk capture from `ButtonRouter` long-press SELECT; records 16 kHz mono PCM/WAV to a temporary file only while held; stops/deletes temp audio after processing; shows clear recording indicator and respects mic permission/foreground-service requirements.
-- `LocalParser`: zero-latency regex/keyword fast path (no network, no LLM) for common commands: play/pause/next/previous, volume, call `<contact>`, navigate to `<place/address>`, read/call recent message, etc. Executes via `ToolExecutor` when confident.
-- `AiClient`: for non-trivial utterances, sends audio to Groq `whisper-large-v3` for speech-to-text; then performs **stateless single-turn tool-calling** on Groq (with Gemini Flash-Lite OpenAI-compatible fallback). Only the transcribed user text and a fixed tool schema are sent. Never send contact lists, phone numbers, SMS content, notification history, or device identifiers to the LLM.
-- `ToolExecutor`: executes the four allowed tools locally:
-  1. `call_contact(name)` — resolves name locally via `ContactsContract` (normalized matching, ambiguity handling through local prompts), then places `ACTION_CALL`/telephony intent with confirmation rules.
-  2. `play_music(query|artist|playlist)` — resolves locally against available media apps/session or launches a search/assistant intent; never sends contact data.
-  3. `start_navigation(query|address)` — opens local maps navigation intent (`geo:`/Google Maps navigation) with resolved destination; bridge to `MapsParser` for turn-by-turn display.
-  4. `send_or_reply_message(recipient?, message)` — resolves recipient locally, obtains confirmation where required, sends via `SmsManager`/default SMS intent or replies to the latest allowed notification conversation. Message body is generated locally or returned by the single-turn LLM only as the requested text; contact resolution and actual sending stay on-device.
-- `VoiceSessionCoordinator`: orchestrates PTT press/release, cancellation, timeout, error feedback via `TtsEngine`, and permission checks.
+- `AssistantTrigger`: lightweight native Android bridge triggered by `SELECT` long-press (and the Settings "Test Voice Assistant" button / Debug simulated Select hold).
+  - Stops/yields `TtsEngine` speech briefly before launching so the assistant microphone does not hear CBSync announcements.
+  - Resolves and launches the phone's default voice assistant via `Intent.ACTION_VOICE_COMMAND` with `FLAG_ACTIVITY_NEW_TASK`, falling back to `Intent.ACTION_ASSIST` when no activity resolves.
+  - Checks `Settings.canDrawOverlays(context)` (`SYSTEM_ALERT_WINDOW`) and logs when missing; Settings provides an "Allow background assistant launch" shortcut to grant the special permission so Android 14/15 background activity launch restrictions do not block pocket/screen-off triggering.
+  - Logs trigger/launch outcome to the shared debug log; no microphone capture, cloud STT, LLM, contacts, SMS, or network code is implemented.
+- Notification `RemoteInput` / `ReplyCache` hooks from Session 4 are intentionally left intact for a possible future on-device reply feature, but no Groq/OpenAI/Whisper networking is used.
 
 ---
 
 ## 3. Shared/data/UI layers
 
 - **Data layer**:
-  - `Encrypted DataStore` for API keys (Groq, Gemini fallback) and derived bike AES key/session secrets. Keys excluded from logs/backups; never committed.
-  - `Room` for app settings, per-app/chat blocklist rules, recent notifications (bounded), saved contacts aliases (optional local only), ride/link debug logs (redacted by default).
-  - Plain `SharedPreferences`/DataStore only for non-sensitive preferences.
-- **`RideService`**: persistent foreground service; owns BLE connection, `ButtonRouter`, `MediaBridge`/`TtsEngine`, notification listener glue, `VoiceSessionCoordinator`; exposes `StateFlow<RideState>` and binds to Compose UI; handles Android lifecycle, notification channel, Doze/wake-lock/reconnect policy, and graceful teardown.
+  - `Encrypted DataStore` for the derived bike AES key/session secrets. Keys excluded from logs/backups; never committed.
+  - `Room` for per-app/chat blocklist rules and recent notification metadata (bounded; no message bodies).
+  - Plain preferences DataStore for non-sensitive app settings (media app mode, spoken navigation, etc.).
+  - In-memory `DebugLog` for redacted diagnostic logging.
+- **`RideService`**: persistent foreground service; owns BLE connection, `ButtonRouter`, `MediaBridge`/`TtsEngine`, notification listener glue, and `AssistantTrigger`; exposes state flows and binds to Compose UI; handles Android lifecycle, notification channel, Doze/wake-lock/reconnect policy, and graceful teardown.
 - **Thin Compose UI**:
-  - Connection/pairing screen (device scan, status, raw button/telemetry debug log toggle).
-  - Permissions wizard (Bluetooth, Nearby Devices, Notification Listener, Microphone, Contacts, Phone/SMS, Location as needed).
-  - Settings: **Media App selector** ("Auto (Active Player)" vs preferred app picked from PackageManager-discovered media apps, with "Show all installed apps" toggle for modded apps such as YouTube Music Morphe), TTS engine/voice/rate, media ducking, blocklist per-app and per-chat, recent notification picker, API key entry (masked), protocol debug log export.
-  - Minimal riding status screen showing connected bike, mode, current media, navigation/notification/voice state.
+  - Connection/pairing debug screen (device scan, status, raw button/telemetry debug log, simulated handlebar buttons).
+  - Permissions flow (Bluetooth, Nearby Devices, Notification access / Notification Listener, Location; overlay permission prompt for background assistant launch).
+  - Settings: **Media App selector** ("Auto (Active Player)" vs preferred app picked from PackageManager-discovered media apps, with "Show all installed apps" toggle for modded apps such as YouTube Music Morphe), TTS status/test, navigation speech toggle, voice-assistant test + "Allow background assistant launch" overlay prompt, gesture mapping table, debug log export.
+  - Blocklist screen with notification-access onboarding, per-app toggles, per-chat rules, and recent notification picker.
 - **Threading/concurrency**: Kotlin coroutines + flows; BLE GATT callbacks serialized on a dedicated executor/queue; crypto off main thread; audio/TTS on dedicated dispatchers; Room/DataStore suspend APIs.
 
 ---
@@ -135,8 +134,8 @@ Responsibilities:
 
 - Clean-room: only protocol behavior and public/standard APIs; no Honda assets/code/strings.
 - Never commit APKs, logs, `roadsync-src/`, `ref-scooterlink/`, or keys (`AGENTS.md`).
-- API keys and bike AES key stored only in Encrypted DataStore; not in logs, Room, or crash reports.
-- Voice privacy: no contacts, phone numbers, SMS contents, or notification contents sent to cloud STT/LLM beyond the single user utterance audio/text required for the command; tool results/contact lookup stay local. Temp audio deleted promptly.
+- Bike AES key stored only in Encrypted DataStore; not in logs, Room, or crash reports.
+- Assistant privacy: CBSync does not record audio, run cloud STT/LLM tool-calling, read contacts, or send messages. It only hands off to the phone's user-selected default assistant, which is governed by that assistant's own privacy settings.
 - Notification privacy: blocklist/per-chat matching; redact sensitive notification text from debug logs by default.
 - No firmware/DFU code or characteristics.
 - Runtime permissions requested contextually with clear rationale; foreground service notifications visible.
@@ -178,10 +177,9 @@ Goal: installable Compose app that connects to the CB350 H'ness and proves Stack
 - Extend `FrameCodec` with verified navigation/call/message/media indicator/projection builders (using captured LCD packets where available; safe fallback to TTS + basic indicators).
 - Acceptance: incoming messages/calls/navigation produce allowed TTS + bike display updates; blocked apps/chats never leak; Maps prompts parse reliably.
 
-### Session 5 — Voice AI PTT + tools + hardening
-- Implement `AudioRecorder` PTT flow (long-press SELECT) with indicator, cancellation, temp cleanup.
-- Implement `LocalParser` regex fast path and `AiClient` (Groq `whisper-large-v3` STT + stateless single-turn Groq tool-calling, Gemini Flash-Lite OpenAI-compatible fallback), keys in Encrypted DataStore.
-- Implement `ToolExecutor` for `call_contact`, `play_music`, `start_navigation`, `send_or_reply_message` with local `ContactsContract` resolution and confirmation; enforce no contact/message leakage to cloud.
-- Wire TTS feedback, error/offline handling, and optional phone-screen fallback for unsupported cluster features.
-- Hardening: permission edge cases, reconnect/error handling, battery/Doze, redacted logging, release build check, finalize `PROGRESS.md` and verification checklist.
-- Acceptance: PTT commands work for all four tools with local resolution/privacy guarantees; offline fast path works; fallback provider works; full ride flow stable.
+### Session 5 — Native assistant trigger + v1.0 polish
+- Implement lightweight `AssistantTrigger` (no cloud AI/LLM): long-press `SELECT` stops/yields TTS, then launches `ACTION_VOICE_COMMAND` with `FLAG_ACTIVITY_NEW_TASK`, falling back to `ACTION_ASSIST`.
+- Handle Android 14/15 background activity launch restrictions: declare/check `SYSTEM_ALERT_WINDOW` (`Settings.canDrawOverlays`) and add a Settings "Allow background assistant launch" prompt plus "Test Voice Assistant".
+- Wire long-press Select in the gesture mapping table and Debug simulated Select hold to `AssistantTrigger`; keep Session 4 `RemoteInput`/`ReplyCache` hooks untouched for future use.
+- Hardening: permission edge cases, reconnect/error handling, redacted logging, clean `./gradlew assembleDebug`, README, and final `PROGRESS.md`.
+- Acceptance: long-press Select or Settings test opens the default phone assistant reliably, TTS is silenced first, fallback intent works, and no Groq/OpenAI/Whisper/network code is present.

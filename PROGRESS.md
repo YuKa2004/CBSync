@@ -181,3 +181,34 @@ Scope kept to Module 4 only. Voice AI (Groq/Whisper/LLM, PTT capture, ToolExecut
 - Google Maps parser is built from standard title/text/extras patterns; verify against the installed Maps version and adjust patterns if needed. Spoken nav is off by default.
 - Unverified LCD cluster alert/navigation frames remain disabled (`UnverifiedLcdFrames.ENABLED = false`) pending live `btsnoop_hci.log` capture.
 - Voice AI (Groq/Whisper/LLM, PTT recording, LocalParser, ToolExecutor) remains for Session 5; no files staged/committed and no push.
+
+---
+
+## Session 5 — Native AssistantTrigger + v1.0 polish (BUILT, pending device verification)
+
+The planned Groq/Whisper/LLM Voice AI module was intentionally replaced with a lightweight native Android assistant trigger. No Groq, OpenAI, Whisper, or other cloud AI/network code exists in the app. Session 4's `RemoteInput`/`ReplyCache` hooks remain untouched for future use.
+
+### Built
+- **`assistant/AssistantTrigger.kt`** (new package `com.cbsync.app.assistant`):
+  - Stops/yields `TtsEngine` (150 ms yield) before launching so the assistant mic does not hear CBSync announcements.
+  - Resolves and launches default voice assistant via `Intent.ACTION_VOICE_COMMAND` with `FLAG_ACTIVITY_NEW_TASK`, falling back to `Intent.ACTION_ASSIST` when no activity matches; logs outcome (including no-handler / launch failure) to the shared debug log.
+  - Checks `Settings.canDrawOverlays(context)` (`SYSTEM_ALERT_WINDOW`) and logs a warning when missing; exposes `hasOverlayPermission()`, `isAssistantAvailable()`, and `openOverlaySettings()`.
+- **Manifest**: added `SYSTEM_ALERT_WINDOW` permission and `<queries>` entries for `android.intent.action.VOICE_COMMAND` and `android.intent.action.ASSIST`.
+- **Gesture mapping / wiring**:
+  - Added `GestureAction.TRIGGER_ASSISTANT("Trigger voice assistant")`; mapped **Select long-press** to it in `GestureMapping.actionFor` and in the Settings gesture table.
+  - `RideService` owns `AssistantTrigger` and routes `TRIGGER_ASSISTANT` actions to it; Debug screen's simulated Select hold already emits repeated SELECT opcodes through `ButtonRouter`, now triggering the assistant on long-press (comment added documenting this).
+- **Settings UI** (`ui/SettingsScreen.kt`): new **Voice Assistant** card with background-launch (`Draw over other apps`) status, default-assistant availability status, explanation text, **Test Voice Assistant** button, **Allow background assistant launch** button opening the system overlay permission screen, and refresh; status refreshes on resume.
+- **Docs & release hygiene**:
+  - `ARCHITECTURE.md` Module 5 and Session 5 plan updated from Voice AI/Groq/LLM to native `AssistantTrigger`; data layer/security/privacy/UI notes updated accordingly.
+  - Added `README.md` for `YuKa2004/CBSync` with features, gesture table, build instructions (`./gradlew assembleDebug`), permissions, privacy notes, and non-affiliation/road-safety disclaimers.
+
+### Verified
+- `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (JDK 17); APK produced at `app/build/outputs/apk/debug/app-debug.apk`.
+- `git status` checked: no `.apk`, `.aar`, `.log`, `local.properties`, or `roadsync-src/` files tracked; only project source/docs/README changes remain unstaged.
+- No files staged/committed; no push.
+
+### Not yet verified / known notes
+- No Android device/emulator in this environment: real assistant launch (`ACTION_VOICE_COMMAND`/`ACTION_ASSIST`), TTS yield timing, and Android 14/15 background-launch behavior with/without `SYSTEM_ALERT_WINDOW` are **not runtime-tested**.
+- Assistant availability depends on the phone having a default assistant configured (Gemini / Google Assistant etc.); if neither intent resolves, CBSync logs the failure and does nothing else.
+- Overlay permission is special access (`ACTION_MANAGE_OVERLAY_PERMISSION`), granted/revoked by the user in system settings; the Settings button labels it "Allow background assistant launch".
+- No live-bike verification has been possible in this environment; BLE/handshake/button/display verification remains pending hardware testing.

@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.cbsync.app.MainActivity
 import com.cbsync.app.R
+import com.cbsync.app.assistant.AssistantTrigger
 import com.cbsync.app.ble.BleManager
 import com.cbsync.app.ble.BleState
 import com.cbsync.app.ble.DebugLog
@@ -65,6 +66,8 @@ class RideService : Service() {
         private set
     lateinit var blocklistStore: BlocklistStore
         private set
+    lateinit var assistantTrigger: AssistantTrigger
+        private set
     private lateinit var announcementQueue: NotificationAnnouncementQueue
 
     val phoneMode: StateFlow<com.cbsync.app.ble.PhoneMode>
@@ -97,6 +100,12 @@ class RideService : Service() {
         blocklistStore = BlocklistStore.get(applicationContext)
         mediaAppSelector = MediaAppSelector(applicationContext)
         ttsEngine = TtsEngine(applicationContext, log, serviceScope)
+        assistantTrigger = AssistantTrigger(
+            context = applicationContext,
+            log = log,
+            scope = serviceScope,
+            stopSpeech = { ttsEngine.stop() },
+        )
         announcementQueue = NotificationAnnouncementQueue(
             scope = serviceScope,
             speak = { text -> ttsEngine.speak(text) },
@@ -132,6 +141,7 @@ class RideService : Service() {
                     GestureAction.SPEAK_TEST ->
                         ttsEngine.speak("This is a CBSync test announcement. Media controls are ready.")
                     GestureAction.STOP_ANNOUNCEMENT -> ttsEngine.stop()
+                    GestureAction.TRIGGER_ASSISTANT -> assistantTrigger.trigger()
                     GestureAction.NONE -> Unit
                 }
                 if (action != GestureAction.NONE) {

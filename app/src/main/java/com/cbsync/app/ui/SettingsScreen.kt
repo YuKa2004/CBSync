@@ -72,6 +72,7 @@ fun SettingsScreen(service: RideService?) {
     val mediaState by service.mediaBridge.state.collectAsState()
     val ttsStatus by service.ttsEngine.status.collectAsState()
     var appsRefresh by remember { mutableStateOf(0) }
+    var assistantRefresh by remember { mutableStateOf(0) }
     val discoveredApps by produceState(
         initialValue = emptyList<MediaAppInfo>(),
         key1 = settings.showAllApps,
@@ -81,12 +82,25 @@ fun SettingsScreen(service: RideService?) {
             service.mediaAppSelector.discoverApps(settings.showAllApps)
         }
     }
+    val overlayGranted by produceState(
+        initialValue = service.assistantTrigger.hasOverlayPermission(),
+        key1 = assistantRefresh,
+    ) {
+        value = service.assistantTrigger.hasOverlayPermission()
+    }
+    val assistantAvailable by produceState(
+        initialValue = service.assistantTrigger.isAssistantAvailable(),
+        key1 = assistantRefresh,
+    ) {
+        value = service.assistantTrigger.isAssistantAvailable()
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 service.mediaBridge.refresh()
+                assistantRefresh++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -122,6 +136,13 @@ fun SettingsScreen(service: RideService?) {
         TtsCard(service = service, ttsStatus = ttsStatus)
 
         NavigationAnnouncementCard(service = service, settings = settings, scope = scope)
+
+        AssistantCard(
+            service = service,
+            overlayGranted = overlayGranted,
+            assistantAvailable = assistantAvailable,
+            onRefresh = { assistantRefresh++ },
+        )
 
         GestureMappingCard()
         Spacer(Modifier.height(12.dp))
@@ -458,6 +479,58 @@ private fun NavigationAnnouncementCard(
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantCard(
+    service: RideService,
+    overlayGranted: Boolean,
+    assistantAvailable: Boolean,
+    onRefresh: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "Voice Assistant",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            SettingRow(
+                "Background assistant launch",
+                if (overlayGranted) "Allowed (Draw over other apps)" else "Not allowed",
+            )
+            SettingRow(
+                "Default voice assistant",
+                if (assistantAvailable) "Available" else "No handler found",
+            )
+            Text(
+                text = "Long-press Select on the handlebar (or hold Simulated Select on the Debug " +
+                    "screen) stops current speech and opens the phone's default assistant via " +
+                    "ACTION_VOICE_COMMAND, falling back to ACTION_ASSIST. On Android 14/15, " +
+                    "allow \"Draw over other apps\" so launching works while the phone is " +
+                    "locked or in a pocket.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(
+                onClick = { service.assistantTrigger.trigger() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Test Voice Assistant")
+            }
+            OutlinedButton(
+                onClick = { service.assistantTrigger.openOverlaySettings() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Allow background assistant launch")
+            }
+            TextButton(onClick = onRefresh) {
+                Text("Refresh Voice Assistant Status")
             }
         }
     }

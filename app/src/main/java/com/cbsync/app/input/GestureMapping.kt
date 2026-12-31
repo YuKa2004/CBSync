@@ -9,6 +9,7 @@ enum class GestureAction(val description: String) {
     VOLUME_MUTE("Toggle mute"),
     SPEAK_TEST("Speak test announcement"),
     STOP_ANNOUNCEMENT("Stop announcement"),
+    TRIGGER_ASSISTANT("Trigger voice assistant"),
     NONE("No action"),
 }
 
@@ -20,7 +21,7 @@ data class GestureMapRow(
 )
 
 /**
- * Session 3 routing table from handlebar gestures to media/TTS actions. The same table is
+ * Routing table from handlebar gestures to media/TTS/assistant actions. The same table is
  * shown in Settings so the user can see exactly what each gesture does.
  */
 object GestureMapping {
@@ -29,7 +30,7 @@ object GestureMapping {
             control = "Select",
             short = GestureAction.PLAY_PAUSE,
             double = GestureAction.NEXT_TRACK,
-            long = GestureAction.SPEAK_TEST,
+            long = GestureAction.TRIGGER_ASSISTANT,
         ),
         GestureMapRow(
             control = "Up",
@@ -74,7 +75,7 @@ object GestureMapping {
             com.cbsync.app.ble.FrameCodec.ButtonCode.SELECT -> when (gesture) {
                 ButtonGesture.SHORT_PRESS -> GestureAction.PLAY_PAUSE
                 ButtonGesture.DOUBLE_TAP -> GestureAction.NEXT_TRACK
-                ButtonGesture.LONG_PRESS -> GestureAction.SPEAK_TEST
+                ButtonGesture.LONG_PRESS -> GestureAction.TRIGGER_ASSISTANT
             }
             com.cbsync.app.ble.FrameCodec.ButtonCode.VOLUME_UP -> when (gesture) {
                 ButtonGesture.SHORT_PRESS -> GestureAction.VOLUME_UP
